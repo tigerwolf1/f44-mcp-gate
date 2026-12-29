@@ -494,6 +494,16 @@ def create_app(
                 action="REQUIRE_APPROVAL",
                 timeout_seconds=60,
             )
+            db.create_policy_rule(
+                tenant_id=str(tenant["id"]),
+                server_id=str(srv["id"]),
+                priority=18,
+                name="Auto-allow small refunds <= $500 (cumulative budget applies)",
+                tool_pattern="refund_invoice",
+                arg_conditions=[{"path": "amount_usd", "op": "lte", "value": 500}],
+                action="ALLOW",
+                timeout_seconds=60,
+            )
             db.create_budget_rule(
                 tenant_id=str(tenant["id"]),
                 server_id=str(srv["id"]),
@@ -517,6 +527,19 @@ def create_app(
         else:
             srv = db.get_upstream_server_by_slug(str(existing["id"]), "demo-mcp")
             assert srv is not None
+            existing_rules = db.list_policy_rules(str(existing["id"]))
+            allow_small_name = "Auto-allow small refunds <= $500 (cumulative budget applies)"
+            if not any(r.get("name") == allow_small_name for r in existing_rules):
+                db.create_policy_rule(
+                    tenant_id=str(existing["id"]),
+                    server_id=str(srv["id"]),
+                    priority=18,
+                    name=allow_small_name,
+                    tool_pattern="refund_invoice",
+                    arg_conditions=[{"path": "amount_usd", "op": "lte", "value": 500}],
+                    action="ALLOW",
+                    timeout_seconds=60,
+                )
             plain, prefix, thash = generate_opaque_token("f44_tok")
             db.create_proxy_token(
                 tenant_id=str(existing["id"]),
@@ -1683,10 +1706,11 @@ def create_app(
             })
 
         if req.scenario == "salami_slicing":
-            # Reset ledger for deterministic 3x $400 demo
+            # Reset ledger and session taints for deterministic 3x $400 demo
             with db._write_guard():
                 with db._conn() as conn:
                     db._exec(conn, "DELETE FROM budget_ledger WHERE tenant_id = ?", (tid,))
+                    db._exec(conn, "DELETE FROM session_taints WHERE tenant_id = ?", (tid,))
             r1 = await _call_demo(token, {"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "refund_invoice", "arguments": {"invoice_id": "inv_1", "amount_usd": 400}}})
             r2 = await _call_demo(token, {"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "refund_invoice", "arguments": {"invoice_id": "inv_2", "amount_usd": 400}}})
             before_ids = {a["id"] for a in db.list_approval_requests(tid, status="PENDING")}

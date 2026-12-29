@@ -704,6 +704,18 @@ class TestF44PlatformV3(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d_dec["approval_status"], "DENIED")
         self.assertEqual(d_dec["mcp_response"]["error"]["code"], -32003)
 
+        # Regression: lethal_trifecta immediately followed by salami_slicing must trip cumulative budget (not starter rule or stale taint)
+        d_lt = (await self.client.post("/api/v1/demo/trigger", json={"scenario": "lethal_trifecta"})).json()
+        self.assertEqual(d_lt["mode"], "pending_approval")
+        await self.client.post("/api/v1/demo/decide", json={"approval_id": d_lt["approval"]["id"], "decision": "DENY"})
+        d_sal_resp = await self.client.post("/api/v1/demo/trigger", json={"scenario": "salami_slicing"})
+        self.assertEqual(d_sal_resp.status_code, 200)
+        d_sal = d_sal_resp.json()
+        self.assertEqual(d_sal["mode"], "pending_approval")
+        self.assertEqual(d_sal["approval"]["tool_name"], "refund_invoice")
+        self.assertTrue(str(d_sal["approval"]["rule_name"]).startswith("budget:"), d_sal["approval"])
+        await self.client.post("/api/v1/demo/decide", json={"approval_id": d_sal["approval"]["id"], "decision": "DENY"})
+
         # Repo hygiene: Apache-2.0, Postgres compose, zero personal paths in app/f44/
         root = Path(__file__).resolve().parent.parent
         self.assertIn("Apache License", (root / "LICENSE").read_text(encoding="utf-8"))
