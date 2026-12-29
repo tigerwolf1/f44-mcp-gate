@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0E17"/>
+      <stop offset="100%" stop-color="#040509"/>
+    </linearGradient>
+    <linearGradient id="leftGate" x1="12" y1="12" x2="30" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="rightGate" x1="34" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38E8FF"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="coreGlow" x1="26" y1="24" x2="38" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5E9C"/>
+      <stop offset="100%" stop-color="#38E8FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#1E2536" stroke-width="1.5"/>
+  <!-- Left Split-Broker Gate Pillar -->
+  <path d="M27 13L14 21V43L27 51V42.5L21 38.8V25.2L27 21.5V13Z" fill="url(#leftGate)"/>
+  <!-- Right Split-Broker Gate Pillar -->
+  <path d="M37 13L50 21V43L37 51V42.5L43 38.8V25.2L37 21.5V13Z" fill="url(#rightGate)"/>
+  <!-- Central Capability Admission Prism Core -->
+  <polygon points="32,23 38,32 32,41 26,32" fill="url(#coreGlow)"/>
+  <polygon points="32,26.5 35.4,32 32,37.5 28.6,32" fill="#FFFFFF"/>
+</svg>

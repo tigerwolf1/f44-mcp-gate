@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: f44-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-f44}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+      POSTGRES_DB: ${POSTGRES_DB:-f44_gate}
+    volumes:
+      - f44_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-f44} -d ${POSTGRES_DB:-f44_gate}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  f44-gate:
+    build: .
+    container_name: f44-gate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8010}:8010"
+    environment:
+      - PORT=8010
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-f44}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-f44_gate}
+      - F44_MASTER_KEY=${F44_MASTER_KEY:?Set F44_MASTER_KEY to a 32+ byte random string}
+      - F44_ALLOW_PRIVATE_UPSTREAMS=${F44_ALLOW_PRIVATE_UPSTREAMS:-0}
+      - F44_LOOP_MAX_CALLS=${F44_LOOP_MAX_CALLS:-5}
+      - F44_LOOP_WINDOW_SECONDS=${F44_LOOP_WINDOW_SECONDS:-30}
+      - ENABLE_OPENAPI_DOCS=${ENABLE_OPENAPI_DOCS:-0}
+    restart: unless-stopped
+
+volumes:
+  f44_pgdata:

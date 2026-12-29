@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: agenticaiproxy-f44
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/v1/health
+    disk:
+      name: f44-data
+      mountPath: /app/data
+      sizeGB: 5
+    envVars:
+      - key: PORT
+        value: "8010"
+      - key: F44_SQLITE_PATH
+        value: /app/data/f44_v3.sqlite3
+      - key: F44_ALLOW_SIGNUP
+        value: "1"
+      - key: ENABLE_OPENAPI_DOCS
+        value: "0"
+      - key: F44_MASTER_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false

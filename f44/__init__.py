@@ -1,0 +1,3 @@
+"""F-44 Transparent Drop-In MCP Reverse Proxy & Human-in-the-Loop Gate (v3.1 Open-Core)."""
+
+__version__ = "3.1.0"

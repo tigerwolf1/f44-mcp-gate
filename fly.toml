@@ -1,0 +1,34 @@
+app = "agenticaiproxy-f44"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8010"
+  F44_SQLITE_PATH = "/app/data/f44_v3.sqlite3"
+  F44_ALLOW_SIGNUP = "1"
+  ENABLE_OPENAPI_DOCS = "1"
+
+[mounts]
+  source = "f44_data"
+  destination = "/app/data"
+
+[http_service]
+  internal_port = 8010
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/api/v1/health"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 512

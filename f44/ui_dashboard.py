@@ -1,0 +1,894 @@
+"""
+Multi-Tenant Operator Dashboard UI (`/app`) for F-44 MCP Gate v3.0.
+Clean, responsive, zero external CDNs, full XSS escaping via `textContent`/`esc()`.
+"""
+
+DASHBOARD_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>F-44 MCP Gate — Workspace Dashboard</title>
+  <link rel="icon" href="/favicon.ico" />
+  <style>
+    :root {
+      --bg: #0b0e13;
+      --surface: #121720;
+      --surface-2: #181f2b;
+      --border: #253042;
+      --text: #e6edf6;
+      --muted: #8fa0b5;
+      --accent: #c8f542;
+      --accent-ink: #0a1204;
+      --danger: #ff4d5e;
+      --warn: #ffb020;
+      --ok: #38d996;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+    a { color: var(--accent); text-decoration: none; }
+    .container { max-width: 1220px; margin: 0 auto; padding: 20px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface); }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .badge { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+    .badge.ok { color: var(--ok); border-color: rgba(56,217,150,.35); background: rgba(56,217,150,.08); }
+    .badge.danger { color: var(--danger); border-color: rgba(255,77,94,.4); background: rgba(255,77,94,.12); }
+    .badge.warn { color: var(--warn); border-color: rgba(255,176,32,.4); background: rgba(255,176,32,.1); }
+    .btn { cursor: pointer; font-family: inherit; font-weight: 600; font-size: 13px; border-radius: 6px; padding: 8px 14px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); transition: opacity .15s; }
+    .btn:hover { opacity: .9; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 15px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    input, select, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 9px 11px; font-size: 14px; font-family: inherit; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .tab { padding: 7px 13px; border-radius: 6px; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 600; }
+    .tab.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .table-wrap { overflow-x: auto; }
+    pre, code { font-family: var(--mono); }
+    pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 12px; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
+    .kill-banner { background: rgba(255,77,94,.12); border: 1px solid var(--danger); color: #ffd4d8; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .hidden { display: none !important; }
+    .toast { margin: 10px 0; padding: 10px 12px; border-radius: 6px; font-family: var(--mono); font-size: 12px; border: 1px solid var(--border); background: var(--surface-2); }
+    .toast.err { border-color: var(--danger); color: #ff99a4; }
+    .toast.ok { border-color: var(--ok); color: var(--ok); }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <a href="/" style="color:var(--text);">F-44 MCP Gate</a>
+      <span class="badge">v3.0 Open-Core</span>
+      <span id="db-badge" class="badge">db: loading</span>
+    </div>
+    <div id="header-auth" class="row-actions hidden">
+      <span id="tenant-pill" class="badge ok"></span>
+      <span id="role-pill" class="badge"></span>
+      <button id="kill-toggle-btn" class="btn btn-danger btn-sm" onclick="toggleKillSwitch()">Kill Switch</button>
+      <button class="btn btn-sm" onclick="logout()">Sign Out</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div id="global-msg" class="toast hidden"></div>
+
+    <!-- Auth View -->
+    <div id="auth-view" class="grid-2" style="max-width:760px;margin:32px auto;">
+      <div class="card">
+        <h2>Sign In</h2>
+        <label>Email</label>
+        <input id="login-email" type="email" placeholder="you@company.com" />
+        <label>Password</label>
+        <input id="login-password" type="password" placeholder="Min 10 characters" />
+        <div style="margin-top:14px;">
+          <button class="btn btn-primary" onclick="doLogin()">Sign In</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Create Workspace</h2>
+        <label>Workspace Name</label>
+        <input id="su-ws" placeholder="Acme Security" />
+        <label>Your Name</label>
+        <input id="su-name" placeholder="Alex Rivera" />
+        <label>Work Email</label>
+        <input id="su-email" type="email" placeholder="alex@acme.io" />
+        <label>Password (10+ chars)</label>
+        <input id="su-password" type="password" placeholder="Strong passphrase" />
+        <div style="margin-top:14px;">
+          <button class="btn btn-primary" onclick="doSignup()">Create Workspace</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- App View -->
+    <div id="app-view" class="hidden">
+      <div id="kill-banner" class="kill-banner hidden">
+        <div><strong>KILL SWITCH ENGAGED:</strong> All MCP tool calls in this workspace are blocked immediately.</div>
+        <button class="btn btn-sm" onclick="disarmKillSwitch()">Disarm Kill Switch</button>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="approvals" onclick="switchTab('approvals')">Live Approvals</button>
+        <button class="tab" data-tab="servers" onclick="switchTab('servers')">MCP Servers</button>
+        <button class="tab" data-tab="tokens" onclick="switchTab('tokens')">Proxy Tokens</button>
+        <button class="tab" data-tab="policies" onclick="switchTab('policies')">Policies</button>
+        <button class="tab" data-tab="budgets" onclick="switchTab('budgets')">Budgets &amp; Taints</button>
+        <button class="tab" data-tab="slack" onclick="switchTab('slack')">Slack &amp; Webhooks</button>
+        <button class="tab" data-tab="audit" onclick="switchTab('audit')">Audit Chain</button>
+        <button class="tab" data-tab="team" onclick="switchTab('team')">Team &amp; RBAC</button>
+      </div>
+
+      <!-- Approvals Tab -->
+      <section id="tab-approvals" class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h2 style="margin:0;">Human-in-the-Loop Approval Queue</h2>
+          <button class="btn btn-sm" onclick="loadApprovals()">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Status</th><th>Tool</th><th>Matched Rule</th><th>Arguments (Redacted)</th><th>Decided By</th><th>Actions</th></tr></thead>
+            <tbody id="approvals-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Servers Tab -->
+      <section id="tab-servers" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Register Upstream MCP Server</h2>
+            <label>Slug (lowercase, hyphens)</label>
+            <input id="srv-slug" placeholder="prod-postgres" />
+            <label>Display Name</label>
+            <input id="srv-name" placeholder="Production Postgres MCP" />
+            <label>Upstream MCP URL</label>
+            <input id="srv-url" placeholder="https://mcp.internal.example.com/mcp" />
+            <label>Transport</label>
+            <select id="srv-transport">
+              <option value="streamable_http">Streamable HTTP (2025-03-26)</option>
+              <option value="sse">Legacy HTTP+SSE (2024-11-05)</option>
+            </select>
+            <label>Upstream Auth Header (AES-256-GCM encrypted at rest, optional)</label>
+            <input id="srv-auth-hdr" placeholder="Bearer your_upstream_secret" />
+            <div style="margin-top:14px;">
+              <button class="btn btn-primary" onclick="createServer()">Add MCP Server</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Connected MCP Servers</h2>
+            <div id="servers-list"></div>
+          </div>
+        </div>
+        <div id="pinned-tools-card" class="card hidden">
+          <h2>Tool Integrity &amp; Rug-Pull Schema Pins</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Tool</th><th>Status</th><th>SHA-256 Pin</th><th>Findings</th><th>Action</th></tr></thead>
+              <tbody id="pinned-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tokens Tab -->
+      <section id="tab-tokens" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Mint Scoped Proxy Token</h2>
+            <label>Token Label</label>
+            <input id="tok-name" placeholder="Cursor laptop / LangGraph prod" />
+            <label>Restrict to MCP Server (optional)</label>
+            <select id="tok-server"><option value="">All workspace servers</option></select>
+            <label>Allowed Tools Glob List (comma-separated, blank = all)</label>
+            <input id="tok-tools" placeholder="read_*, query_db" />
+            <label>Rate Limit (req / min)</label>
+            <input id="tok-rl" type="number" value="120" />
+            <div style="margin-top:14px;">
+              <button class="btn btn-primary" onclick="createToken()">Mint Token</button>
+            </div>
+            <div id="new-token-box" class="hidden" style="margin-top:12px;">
+              <div class="badge warn">Copy now — shown once (only SHA-256 stored)</div>
+              <pre id="new-token-val"></pre>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Active Proxy Tokens</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>Prefix</th><th>Scope</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody id="tokens-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Policies Tab -->
+      <section id="tab-policies" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Add Policy Rule</h2>
+            <label>Rule Name</label>
+            <input id="pol-name" placeholder="Hold refunds over $500" />
+            <label>Priority (lower runs first)</label>
+            <input id="pol-prio" type="number" value="50" />
+            <label>Tool Pattern (glob or re:...)</label>
+            <input id="pol-pattern" placeholder="refund_* or *" />
+            <label>Action</label>
+            <select id="pol-action">
+              <option value="REQUIRE_APPROVAL">REQUIRE_APPROVAL (pause for Slack/human)</option>
+              <option value="DENY">DENY (block immediately)</option>
+              <option value="ALLOW">ALLOW</option>
+            </select>
+            <label>Arg Condition Path (optional, e.g. amount_usd or *)</label>
+            <input id="pol-path" placeholder="amount_usd" />
+            <label>Operator / Value</label>
+            <div style="display:flex;gap:8px;">
+              <select id="pol-op" style="width:45%;">
+                <option value="">(no condition)</option>
+                <option value="gt">gt (&gt;)</option>
+                <option value="gte">gte (&gt;=)</option>
+                <option value="lt">lt (&lt;)</option>
+                <option value="eq">eq (=)</option>
+                <option value="contains">contains</option>
+                <option value="regex">regex</option>
+              </select>
+              <input id="pol-val" placeholder="500" style="width:55%;" />
+            </div>
+            <label>Approval Timeout (seconds)</label>
+            <input id="pol-timeout" type="number" value="180" />
+            <div style="margin-top:14px;">
+              <button class="btn btn-primary" onclick="createPolicy()">Add Rule</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Ordered Policy Rules</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Prio</th><th>Name</th><th>Pattern</th><th>Action</th><th></th></tr></thead>
+                <tbody id="policies-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Budgets & Taints Tab -->
+      <section id="tab-budgets" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Anti-Salami-Slicing Budget Cap</h2>
+            <label>Rule Name</label>
+            <input id="bgt-name" placeholder="Max $1,000 refunds / hour" />
+            <label>Tool Pattern</label>
+            <input id="bgt-pattern" placeholder="refund_*" />
+            <label>Argument Path (or __count__ for call cap)</label>
+            <input id="bgt-arg" value="amount_usd" />
+            <label>Max Cumulative Value / Window (sec)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="bgt-max" type="number" value="1000" style="width:50%;" />
+              <input id="bgt-win" type="number" value="3600" style="width:50%;" />
+            </div>
+            <label>Action When Exceeded</label>
+            <select id="bgt-action">
+              <option value="REQUIRE_APPROVAL">REQUIRE_APPROVAL (escalate to Slack)</option>
+              <option value="DENY">DENY (-32010 BUDGET_LIMIT_EXCEEDED)</option>
+            </select>
+            <div style="margin-top:14px;">
+              <button class="btn btn-primary" onclick="createBudget()">Add Budget Cap</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Active Budget Rules</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>Tool / Arg</th><th>Cap</th><th>Action</th><th></th></tr></thead>
+                <tbody id="budgets-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h2 style="margin:0;">Lethal-Trifecta Session Taints</h2>
+            <button class="btn btn-sm" onclick="loadTaints()">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Session</th><th>Taint Level</th><th>Sources</th><th></th></tr></thead>
+              <tbody id="taints-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Slack & Webhooks Tab -->
+      <section id="tab-slack" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Connect Slack or Signed Webhook</h2>
+            <label>Channel Type</label>
+            <select id="chn-type" onchange="renderChannelFields()">
+              <option value="slack_bot">Slack Bot (recommended — in-place button updates)</option>
+              <option value="slack_webhook">Slack Incoming Webhook</option>
+              <option value="webhook">Generic Signed Webhook (HMAC-SHA256)</option>
+            </select>
+            <label>Channel Label</label>
+            <input id="chn-name" placeholder="#secops-approvals" />
+            <div id="chn-fields-slack_bot">
+              <label>Slack Bot Token (xoxb-...)</label>
+              <input id="chn-bot-token" type="password" placeholder="xoxb-..." />
+              <label>Slack Channel ID (e.g. C01234567)</label>
+              <input id="chn-channel-id" placeholder="C01234567" />
+              <label>Slack Signing Secret (verifies Approve/Deny button clicks)</label>
+              <input id="chn-signing-secret" type="password" placeholder="..." />
+            </div>
+            <div id="chn-fields-slack_webhook" class="hidden">
+              <label>Slack Webhook URL</label>
+              <input id="chn-slack-wh" placeholder="https://hooks.slack.com/services/..." />
+            </div>
+            <div id="chn-fields-webhook" class="hidden">
+              <label>Webhook HTTPS URL</label>
+              <input id="chn-wh-url" placeholder="https://your-app.example.com/f44-hook" />
+              <label>Signing Secret (X-F44-Signature)</label>
+              <input id="chn-wh-secret" type="password" placeholder="whsec_..." />
+            </div>
+            <div style="margin-top:14px;">
+              <button class="btn btn-primary" onclick="createChannel()">Save Channel (Encrypted)</button>
+            </div>
+            <pre id="slack-endpoints-hint" style="margin-top:12px;"></pre>
+          </div>
+          <div class="card">
+            <h2>Connected Channels</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>Type</th><th>Status</th><th></th></tr></thead>
+                <tbody id="channels-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Audit Chain Tab -->
+      <section id="tab-audit" class="card hidden">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+          <h2 style="margin:0;">Tamper-Evident Per-Tenant Audit Chain</h2>
+          <div class="row-actions">
+            <span id="audit-verify-badge" class="badge">Unverified</span>
+            <button class="btn btn-sm" onclick="verifyAudit()">Verify Chain</button>
+            <a class="btn btn-sm" href="/api/v1/audit/export?format=csv">Export CSV</a>
+            <a class="btn btn-sm" href="/api/v1/audit/export?format=json">Export JSON</a>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Time</th><th>Method / Tool</th><th>Decision</th><th>Reason</th><th>Entry Hash</th></tr></thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Team Tab -->
+      <section id="tab-team" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Add Workspace Member</h2>
+            <label>Email</label>
+            <input id="mem-email" type="email" placeholder="oncall@acme.io" />
+            <label>Display Name</label>
+            <input id="mem-name" placeholder="Sam Chen" />
+            <label>Temporary Password (10+ chars)</label>
+            <input id="mem-pw" type="password" placeholder="TempStrongPass123!" />
+            <label>Role</label>
+            <select id="mem-role">
+              <option value="approver">approver (Approve/Deny + Kill Switch)</option>
+              <option value="viewer">viewer (Read-only)</option>
+              <option value="admin">admin (Full config + disarm Kill Switch)</option>
+              <option value="owner">owner</option>
+            </select>
+            <div style="margin-top:14px;">
+              <button class="btn btn-primary" onclick="addMember()">Add Member</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Workspace Members</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead>
+                <tbody id="team-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+<script>
+  let state = { session: null, servers: [], currentPinnedServerId: null };
+
+  function esc(v) {
+    return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  function notify(msg, isErr=false) {
+    const el = document.getElementById('global-msg');
+    el.textContent = msg;
+    el.className = 'toast ' + (isErr ? 'err' : 'ok');
+    el.classList.remove('hidden');
+    setTimeout(() => el.classList.add('hidden'), 6000);
+  }
+  async function api(path, opts={}) {
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(opts.headers||{}) },
+      ...opts
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+    return data;
+  }
+
+  async function init() {
+    try {
+      const h = await api('/api/v1/health');
+      document.getElementById('db-badge').textContent = 'db: ' + h.database_backend;
+    } catch (_) {}
+    document.getElementById('slack-endpoints-hint').textContent =
+      'Slack Interactivity URL: ' + location.origin + '/webhooks/slack/interactive\n' +
+      'Slack Slash Command (/f44-kill): ' + location.origin + '/webhooks/slack/command';
+    try {
+      const me = await api('/api/v1/auth/me');
+      enterApp(me);
+    } catch (_) {
+      document.getElementById('auth-view').classList.remove('hidden');
+      document.getElementById('app-view').classList.add('hidden');
+      document.getElementById('header-auth').classList.add('hidden');
+    }
+  }
+
+  function enterApp(me) {
+    state.session = me;
+    document.getElementById('auth-view').classList.add('hidden');
+    document.getElementById('app-view').classList.remove('hidden');
+    document.getElementById('header-auth').classList.remove('hidden');
+    document.getElementById('tenant-pill').textContent = me.tenant_slug;
+    document.getElementById('role-pill').textContent = 'role: ' + me.role;
+    updateKillUI(!!me.kill_switch_active);
+    refreshAll();
+  }
+
+  function updateKillUI(active) {
+    document.getElementById('kill-banner').classList.toggle('hidden', !active);
+    const btn = document.getElementById('kill-toggle-btn');
+    btn.textContent = active ? 'Disarm Kill Switch' : 'Engage Kill Switch';
+  }
+
+  async function doLogin() {
+    try {
+      const data = await api('/api/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: document.getElementById('login-email').value,
+          password: document.getElementById('login-password').value,
+        })
+      });
+      enterApp(data.session);
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function doSignup() {
+    try {
+      const data = await api('/api/v1/auth/signup', {
+        method: 'POST',
+        body: JSON.stringify({
+          workspace_name: document.getElementById('su-ws').value,
+          display_name: document.getElementById('su-name').value,
+          email: document.getElementById('su-email').value,
+          password: document.getElementById('su-password').value,
+        })
+      });
+      enterApp(data.session);
+      notify('Workspace created with starter safety rules.');
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function logout() {
+    await api('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+    location.reload();
+  }
+
+  function switchTab(name) {
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    ['approvals','servers','tokens','policies','budgets','slack','audit','team'].forEach(t => {
+      document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+    });
+  }
+
+  async function refreshAll() {
+    await Promise.all([loadApprovals(), loadServers(), loadTokens(), loadPolicies(), loadBudgets(), loadTaints(), loadChannels(), loadAudit(), loadTeam()]);
+  }
+
+  async function loadBudgets() {
+    const data = await api('/api/v1/budgets');
+    document.getElementById('budgets-body').innerHTML = (data.budgets || []).map(b => `<tr>
+      <td>${esc(b.name)}</td>
+      <td><code>${esc(b.tool_pattern)} / ${esc(b.arg_path)}</code></td>
+      <td>${esc(b.max_cumulative_value)} / ${esc(b.window_seconds)}s</td>
+      <td><span class="badge ${b.action==='DENY'?'danger':'warn'}">${esc(b.action)}</span></td>
+      <td><button class="btn btn-sm" onclick="deleteBudget('${esc(b.id)}')">Delete</button></td>
+    </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);">No budget caps configured.</td></tr>';
+  }
+
+  async function createBudget() {
+    try {
+      await api('/api/v1/budgets', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('bgt-name').value.trim(),
+          tool_pattern: document.getElementById('bgt-pattern').value.trim() || '*',
+          arg_path: document.getElementById('bgt-arg').value.trim() || '__count__',
+          max_cumulative_value: parseFloat(document.getElementById('bgt-max').value || '1000'),
+          window_seconds: parseInt(document.getElementById('bgt-win').value || '3600', 10),
+          action: document.getElementById('bgt-action').value,
+        })
+      });
+      notify('Cumulative budget rule added.');
+      loadBudgets();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function deleteBudget(id) {
+    try {
+      await api('/api/v1/budgets/' + encodeURIComponent(id), { method: 'DELETE' });
+      loadBudgets();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadTaints() {
+    const data = await api('/api/v1/taints');
+    document.getElementById('taints-body').innerHTML = (data.taints || []).map(t => `<tr>
+      <td><code>${esc(t.session_key)}</code></td>
+      <td><span class="badge ${t.taint_level==='INJECTION_DETECTED'?'danger':'warn'}">${esc(t.taint_level)}</span></td>
+      <td>${esc((t.sources||[]).join(', '))}</td>
+      <td><button class="btn btn-sm" onclick="clearTaint('${esc(t.session_key)}')">Clear</button></td>
+    </tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted);">All sessions clean.</td></tr>';
+  }
+
+  async function clearTaint(sessionKey) {
+    try {
+      await api('/api/v1/taints/' + encodeURIComponent(sessionKey), { method: 'DELETE' });
+      notify('Session taint cleared.');
+      loadTaints();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadApprovals() {
+    const data = await api('/api/v1/approvals');
+    const tb = document.getElementById('approvals-body');
+    if (!data.approvals.length) {
+      tb.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">No approval holds yet.</td></tr>';
+      return;
+    }
+    tb.innerHTML = data.approvals.map(a => {
+      const cls = a.status === 'PENDING' ? 'warn' : (a.status === 'CONSUMED' || a.status === 'APPROVED' ? 'ok' : 'danger');
+      const btns = a.status === 'PENDING'
+        ? `<div class="row-actions">
+             <button class="btn btn-primary btn-sm" onclick="decide('${esc(a.id)}','APPROVE')">Approve Once</button>
+             <button class="btn btn-sm" onclick="decide('${esc(a.id)}','DENY')">Deny</button>
+             <button class="btn btn-danger btn-sm" onclick="decide('${esc(a.id)}','DENY_KILL')">Deny + Kill</button>
+           </div>`
+        : '<span style="color:var(--muted);">—</span>';
+      return `<tr>
+        <td><span class="badge ${cls}">${esc(a.status)}</span></td>
+        <td><code>${esc(a.tool_name)}</code></td>
+        <td>${esc(a.rule_name)}</td>
+        <td><pre style="margin:0;max-width:340px;">${esc(JSON.stringify(a.arguments_redacted))}</pre></td>
+        <td>${esc(a.decided_by || '—')}</td>
+        <td>${btns}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function decide(id, decision) {
+    try {
+      await api('/api/v1/approvals/' + encodeURIComponent(id) + '/decide', {
+        method: 'POST',
+        body: JSON.stringify({ decision })
+      });
+      notify('Decision recorded: ' + decision);
+      if (decision === 'DENY_KILL') updateKillUI(true);
+      loadApprovals(); loadAudit();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function toggleKillSwitch() {
+    const active = state.session && state.session.kill_switch_active;
+    try {
+      const res = await api('/api/v1/kill-switch', {
+        method: 'POST',
+        body: JSON.stringify({ active: !active, reason: active ? '' : 'Manual toggle from dashboard' })
+      });
+      state.session.kill_switch_active = res.kill_switch_active;
+      updateKillUI(res.kill_switch_active);
+      notify(res.kill_switch_active ? 'KILL SWITCH ENGAGED.' : 'Kill switch disarmed.');
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function disarmKillSwitch() {
+    try {
+      await api('/api/v1/kill-switch', { method: 'POST', body: JSON.stringify({ active: false }) });
+      state.session.kill_switch_active = false;
+      updateKillUI(false);
+      notify('Kill switch disarmed.');
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadServers() {
+    const data = await api('/api/v1/servers');
+    state.servers = data.servers || [];
+    const sel = document.getElementById('tok-server');
+    sel.innerHTML = '<option value="">All workspace servers</option>' +
+      state.servers.map(s => `<option value="${esc(s.id)}">${esc(s.slug)} (${esc(s.name)})</option>`).join('');
+    const list = document.getElementById('servers-list');
+    if (!state.servers.length) {
+      list.innerHTML = '<p style="color:var(--muted);">No MCP servers registered yet.</p>';
+      return;
+    }
+    list.innerHTML = state.servers.map(s => `
+      <div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong>${esc(s.name)}</strong>
+          <span class="badge">${esc(s.transport)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">Drop-in URL:</div>
+        <pre>${esc(s.proxy_url)}</pre>
+        <div class="row-actions">
+          <button class="btn btn-sm" onclick="loadPinned('${esc(s.id)}')">Inspect Tool Pins</button>
+          <button class="btn btn-sm" onclick="deleteServer('${esc(s.id)}')">Delete</button>
+        </div>
+      </div>`).join('');
+  }
+
+  async function createServer() {
+    try {
+      const hdr = document.getElementById('srv-auth-hdr').value.trim();
+      const body = {
+        slug: document.getElementById('srv-slug').value.trim(),
+        name: document.getElementById('srv-name').value.trim(),
+        upstream_url: document.getElementById('srv-url').value.trim(),
+        transport: document.getElementById('srv-transport').value,
+        headers: hdr ? { Authorization: hdr } : {},
+      };
+      await api('/api/v1/servers', { method: 'POST', body: JSON.stringify(body) });
+      notify('MCP Server added with encrypted credentials & integrity pinning enabled.');
+      loadServers();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function deleteServer(id) {
+    try {
+      await api('/api/v1/servers/' + encodeURIComponent(id), { method: 'DELETE' });
+      loadServers();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadPinned(serverId) {
+    state.currentPinnedServerId = serverId;
+    const data = await api('/api/v1/servers/' + encodeURIComponent(serverId) + '/tools');
+    document.getElementById('pinned-tools-card').classList.remove('hidden');
+    const tb = document.getElementById('pinned-body');
+    if (!data.tools.length) {
+      tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No tools observed yet. Call tools/list through the proxy to auto-pin clean schemas.</td></tr>';
+      return;
+    }
+    tb.innerHTML = data.tools.map(t => {
+      const cls = t.status === 'PINNED' ? 'ok' : 'danger';
+      const btn = t.status !== 'PINNED'
+        ? `<button class="btn btn-sm" onclick="repinTool('${esc(serverId)}','${esc(t.tool_name)}')">Approve &amp; Re-pin</button>`
+        : '<span style="color:var(--muted);">Verified</span>';
+      return `<tr>
+        <td><code>${esc(t.tool_name)}</code></td>
+        <td><span class="badge ${cls}">${esc(t.status)}</span></td>
+        <td><code>${esc(String(t.schema_sha256).slice(0,16))}…</code></td>
+        <td>${esc((t.findings||[]).join(', ') || 'None')}</td>
+        <td>${btn}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function repinTool(serverId, toolName) {
+    try {
+      await api('/api/v1/servers/' + encodeURIComponent(serverId) + '/tools/' + encodeURIComponent(toolName) + '/repin', { method: 'POST' });
+      notify('Tool re-pinned: ' + toolName);
+      loadPinned(serverId);
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadTokens() {
+    const data = await api('/api/v1/tokens');
+    const tb = document.getElementById('tokens-body');
+    tb.innerHTML = (data.tokens || []).map(t => `<tr>
+      <td>${esc(t.name)}</td>
+      <td><code>${esc(t.token_prefix)}</code></td>
+      <td>${esc((t.allowed_tools||[]).join(', ') || '*')}</td>
+      <td><span class="badge ${t.revoked_at ? 'danger' : 'ok'}">${t.revoked_at ? 'REVOKED' : 'ACTIVE'}</span></td>
+      <td>${t.revoked_at ? '' : `<button class="btn btn-sm" onclick="revokeToken('${esc(t.id)}')">Revoke</button>`}</td>
+    </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);">No tokens yet.</td></tr>';
+  }
+
+  async function createToken() {
+    try {
+      const toolsRaw = document.getElementById('tok-tools').value.trim();
+      const body = {
+        name: document.getElementById('tok-name').value.trim(),
+        server_id: document.getElementById('tok-server').value || null,
+        allowed_tools: toolsRaw ? toolsRaw.split(',').map(s => s.trim()).filter(Boolean) : [],
+        rate_limit_per_min: parseInt(document.getElementById('tok-rl').value || '120', 10),
+      };
+      const data = await api('/api/v1/tokens', { method: 'POST', body: JSON.stringify(body) });
+      document.getElementById('new-token-box').classList.remove('hidden');
+      document.getElementById('new-token-val').textContent = data.plaintext_token;
+      loadTokens();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function revokeToken(id) {
+    try {
+      await api('/api/v1/tokens/' + encodeURIComponent(id), { method: 'DELETE' });
+      loadTokens();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadPolicies() {
+    const data = await api('/api/v1/policies');
+    document.getElementById('policies-body').innerHTML = (data.rules || []).map(r => {
+      const cls = r.action === 'DENY' ? 'danger' : (r.action === 'REQUIRE_APPROVAL' ? 'warn' : 'ok');
+      return `<tr>
+        <td>${esc(r.priority)}</td>
+        <td>${esc(r.name)}</td>
+        <td><code>${esc(r.tool_pattern)}</code></td>
+        <td><span class="badge ${cls}">${esc(r.action)}</span></td>
+        <td><button class="btn btn-sm" onclick="deletePolicy('${esc(r.id)}')">Delete</button></td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="5" style="color:var(--muted);">No rules yet.</td></tr>';
+  }
+
+  async function createPolicy() {
+    try {
+      const path = document.getElementById('pol-path').value.trim();
+      const op = document.getElementById('pol-op').value;
+      const val = document.getElementById('pol-val').value;
+      const conds = (path && op) ? [{ path, op, value: val }] : [];
+      await api('/api/v1/policies', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('pol-name').value.trim(),
+          priority: parseInt(document.getElementById('pol-prio').value || '50', 10),
+          tool_pattern: document.getElementById('pol-pattern').value.trim() || '*',
+          action: document.getElementById('pol-action').value,
+          arg_conditions: conds,
+          timeout_seconds: parseInt(document.getElementById('pol-timeout').value || '180', 10),
+        })
+      });
+      notify('Policy rule added.');
+      loadPolicies();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function deletePolicy(id) {
+    try {
+      await api('/api/v1/policies/' + encodeURIComponent(id), { method: 'DELETE' });
+      loadPolicies();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  function renderChannelFields() {
+    const t = document.getElementById('chn-type').value;
+    ['slack_bot','slack_webhook','webhook'].forEach(k => {
+      document.getElementById('chn-fields-' + k).classList.toggle('hidden', k !== t);
+    });
+  }
+
+  async function loadChannels() {
+    const data = await api('/api/v1/channels');
+    document.getElementById('channels-body').innerHTML = (data.channels || []).map(c => `<tr>
+      <td>${esc(c.name)}</td>
+      <td><code>${esc(c.channel_type)}</code></td>
+      <td><span class="badge ok">${c.enabled ? 'ENABLED' : 'OFF'}</span></td>
+      <td><button class="btn btn-sm" onclick="deleteChannel('${esc(c.id)}')">Delete</button></td>
+    </tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted);">No channels connected yet.</td></tr>';
+  }
+
+  async function createChannel() {
+    try {
+      const t = document.getElementById('chn-type').value;
+      let cfg = {};
+      if (t === 'slack_bot') {
+        cfg = {
+          bot_token: document.getElementById('chn-bot-token').value.trim(),
+          channel_id: document.getElementById('chn-channel-id').value.trim(),
+          signing_secret: document.getElementById('chn-signing-secret').value.trim(),
+        };
+      } else if (t === 'slack_webhook') {
+        cfg = { webhook_url: document.getElementById('chn-slack-wh').value.trim() };
+      } else {
+        cfg = {
+          url: document.getElementById('chn-wh-url').value.trim(),
+          signing_secret: document.getElementById('chn-wh-secret').value.trim(),
+        };
+      }
+      await api('/api/v1/channels', {
+        method: 'POST',
+        body: JSON.stringify({ channel_type: t, name: document.getElementById('chn-name').value.trim(), config: cfg })
+      });
+      notify('Channel encrypted and saved.');
+      loadChannels();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function deleteChannel(id) {
+    try {
+      await api('/api/v1/channels/' + encodeURIComponent(id), { method: 'DELETE' });
+      loadChannels();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadAudit() {
+    const data = await api('/api/v1/audit?limit=100');
+    document.getElementById('audit-body').innerHTML = (data.entries || []).map(e => `<tr>
+      <td>${esc(e.seq)}</td>
+      <td style="font-size:12px;color:var(--muted);">${esc(String(e.created_at).slice(11,19))}</td>
+      <td><code>${esc(e.mcp_method)}${e.tool_name ? ' / ' + esc(e.tool_name) : ''}</code></td>
+      <td><span class="badge ${e.decision.startsWith('ALLOW') ? 'ok' : (e.decision === 'QUARANTINED' ? 'warn' : 'danger')}">${esc(e.decision)}</span></td>
+      <td>${esc(e.reason)}</td>
+      <td><code>${esc(String(e.entry_hash).slice(0,12))}…</code></td>
+    </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted);">No audit events yet.</td></tr>';
+  }
+
+  async function verifyAudit() {
+    try {
+      const r = await api('/api/v1/audit/verify');
+      const b = document.getElementById('audit-verify-badge');
+      b.className = 'badge ' + (r.valid ? 'ok' : 'danger');
+      b.textContent = r.valid ? ('VALID (' + r.checked_entries + ' entries)') : ('TAMPERED at #' + r.failed_seq);
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadTeam() {
+    const data = await api('/api/v1/members');
+    document.getElementById('team-body').innerHTML = (data.members || []).map(m => `<tr>
+      <td>${esc(m.display_name)}</td><td>${esc(m.email)}</td><td><span class="badge">${esc(m.role)}</span></td>
+    </tr>`).join('');
+  }
+
+  async function addMember() {
+    try {
+      await api('/api/v1/members', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: document.getElementById('mem-email').value.trim(),
+          display_name: document.getElementById('mem-name').value.trim(),
+          password: document.getElementById('mem-pw').value,
+          role: document.getElementById('mem-role').value,
+        })
+      });
+      notify('Team member added.');
+      loadTeam();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  init();
+</script>
+</body>
+</html>
+"""

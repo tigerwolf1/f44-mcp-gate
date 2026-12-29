@@ -1,0 +1,17 @@
+data/
+workspace_public/
+__pycache__/
+*.py[cod]
+*.key
+*.pem
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+.env
+.env.*
+!.env.example
+.git/
+.DS_Store
+company/

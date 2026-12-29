@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.env
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.key
+.DS_Store
+company/

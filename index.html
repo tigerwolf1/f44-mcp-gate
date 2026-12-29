@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>F-44 — Transparent Drop-In MCP Reverse Proxy (Apache-2.0 Open Core)</title>
+  <link rel="icon" href="/favicon.ico" />
+  <style>
+    :root {
+      --bg: #080b10;
+      --surface: #10151d;
+      --surface-2: #161d28;
+      --border: #232f40;
+      --text: #edf2f8;
+      --muted: #8ea0b8;
+      --accent: #c8f542;
+      --accent-ink: #0a1204;
+      --danger: #ff4d5e;
+      --warn: #ffb020;
+      --ok: #38d996;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.55; }
+    a { color: var(--accent); text-decoration: none; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+    nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--border); }
+    .logo { font-weight: 800; font-size: 16px; display: flex; align-items: center; gap: 10px; color: var(--text); }
+    .pill { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--accent); }
+    .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; font-size: 13px; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .btn { display: inline-block; cursor: pointer; font-weight: 700; font-size: 13px; padding: 9px 16px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-family: inherit; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    .hero { padding: 64px 0 42px; text-align: left; }
+    .hero h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.08; letter-spacing: -0.02em; margin: 14px 0 18px; max-width: 820px; }
+    .hero p { font-size: 17px; color: var(--muted); max-width: 720px; margin: 0 0 26px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; }
+    section { padding: 44px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 26px; margin: 0 0 10px; letter-spacing: -0.015em; }
+    .sub { color: var(--muted); margin: 0 0 24px; max-width: 740px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .tab { padding: 7px 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; font-weight: 600; font-size: 13px; }
+    .tab.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    pre { font-family: var(--mono); background: #05070a; border: 1px solid var(--border); border-radius: 8px; padding: 14px; overflow-x: auto; font-size: 12.5px; margin: 0; white-space: pre-wrap; word-break: break-word; }
+    .slack-card { background: #1a1d21; border: 1px solid #353b42; border-left: 4px solid var(--warn); border-radius: 8px; padding: 16px; margin-top: 14px; }
+    .slack-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .hidden { display: none !important; }
+    .price { font-size: 30px; font-weight: 800; margin: 10px 0 4px; }
+    .card ul { padding-left: 18px; color: var(--muted); font-size: 13px; margin: 14px 0 0; }
+    .card li { margin-bottom: 6px; }
+    .card.hl { border-color: var(--accent); }
+    footer { padding: 28px 0 48px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a href="/" class="logo">
+        <span>F-44</span>
+        <span class="pill">Apache-2.0 Open Core</span>
+      </a>
+      <div class="nav-links">
+        <a href="#demo">Live Demo</a>
+        <a href="#quickstart">Drop-In Setup</a>
+        <a href="#security">Security Layers</a>
+        <a href="#pricing">Pricing</a>
+        <a href="/legal/license">License</a>
+        <a href="/app" class="btn btn-primary" style="color:var(--accent-ink);">Open Dashboard</a>
+      </div>
+    </nav>
+
+    <div class="hero">
+      <span class="pill">v3.1 · Streamable HTTP + Legacy SSE + Local Stdio Firewall</span>
+      <h1>The transparent MCP firewall that stops poisoned tools, rug pulls, and runaway agents.</h1>
+      <p>
+        Drop one URL in front of any MCP server — works out of the box with <strong>Claude</strong>, <strong>Cursor</strong>,
+        <strong>LangGraph</strong>, and <strong>OpenAI Agents SDK</strong> with zero custom SDK rewrites.
+        Pause risky tool calls synchronously for one-click <strong>Slack Approve / Deny / Kill Switch</strong>,
+        pin tool schemas against silent rug pulls, and scrub leaked secrets before they enter your LLM context.
+      </p>
+      <div class="cta-row">
+        <a href="/app" class="btn btn-primary">Create Free Workspace</a>
+        <a href="#demo" class="btn">Try Live Demo</a>
+        <a href="#quickstart" class="btn">60-Second Self-Host</a>
+      </div>
+    </div>
+
+    <section id="security">
+      <h2>Solves the actual MCP security gaps</h2>
+      <p class="sub">No vague "prompt filter" hype. Every check runs deterministically inside the reverse proxy between your agent and the upstream MCP server.</p>
+      <div class="grid-3">
+        <div class="card">
+          <h3>1. Tool-Poisoning Scanner</h3>
+          <p>Scans every <code>tools/list</code> description and schema for hidden Unicode characters, <code>&lt;IMPORTANT&gt;</code> prompt-injection tags, and <code>.env</code> / <code>~/.ssh</code> exfiltration lures — quarantining poisoned tools before the model sees them.</p>
+        </div>
+        <div class="card">
+          <h3>2. Cryptographic Rug-Pull Pinning</h3>
+          <p>SHA-256 hashes every tool schema on first sight. If an upstream MCP server silently mutates a tool definition later, F-44 hides it and blocks execution (<code>-32008</code>) until an admin explicitly approves and re-pins it.</p>
+        </div>
+        <div class="card">
+          <h3>3. Response Secret DLP</h3>
+          <p>Scrubs leaked AWS keys, Stripe keys, GitHub tokens, PEM private keys, API keys, and DB URLs with passwords directly out of MCP tool responses before they enter model context or logs.</p>
+        </div>
+        <div class="card">
+          <h3>4. Sync Slack Approvals &amp; Kill Switch</h3>
+          <p>Pauses risky <code>tools/call</code> HTTP requests in-flight until a human clicks <strong>Approve Once</strong>, <strong>Deny</strong>, or <strong>Deny &amp; Kill Switch</strong> in Slack (verified with <code>X-Slack-Signature</code>) or <code>/app</code>. Auto-expires and burns stale holds.</p>
+        </div>
+        <div class="card">
+          <h3>5. Multi-Tenant Postgres &amp; RBAC</h3>
+          <p>Strict workspace isolation with PostgreSQL (<code>psycopg</code> v3 pool) or SQLite WAL, AES-256-GCM vaulted upstream headers, <code>scrypt</code> password hashing, and least-privilege roles (Owner, Admin, Approver, Viewer).</p>
+        </div>
+        <div class="card">
+          <h3>6. Loop Guard &amp; Audit Chain</h3>
+          <p>Aborts stuck agents repeating identical tool calls (<code>-32007</code>), rejects replayed idempotency keys (<code>-32006</code>), and records every decision in a per-tenant HMAC-SHA256 hash chain exportable to CSV/JSON.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="demo">
+      <h2>Live interactive demo (runs through the real proxy)</h2>
+      <p class="sub">Every button below sends a real JSON-RPC 2.0 MCP request through F-44's actual proxy engine to an isolated in-process sandbox MCP server.</p>
+      <div class="card">
+        <div class="cta-row" style="margin-bottom:14px;">
+          <button class="btn" onclick="runDemo('safe_read')">1. Safe Read (ALLOW)</button>
+          <button class="btn btn-primary" onclick="runDemo('destructive_sql')">2. DROP TABLE invoices (Hold &rarr; Slack)</button>
+          <button class="btn" onclick="runDemo('high_value_refund')">3. Refund $2,400 (Hold &rarr; Slack)</button>
+          <button class="btn" onclick="runDemo('tool_poisoning')">4. Poisoned Tool Scan</button>
+          <button class="btn" onclick="runDemo('rug_pull')">5. Silent Rug-Pull Drift</button>
+          <button class="btn" onclick="runDemo('dlp_secret_leak')">6. Response Secret DLP Scrub</button>
+          <button class="btn" onclick="runDemo('lethal_trifecta')">7. Lethal-Trifecta Taint Escalation</button>
+          <button class="btn" onclick="runDemo('salami_slicing')">8. Anti-Salami-Slicing Budget (3&times;$400)</button>
+        </div>
+
+        <div id="demo-slack" class="slack-card hidden">
+          <div style="font-weight:700;margin-bottom:4px;">Simulated Slack Approval Hold — <span id="ds-tool"></span></div>
+          <div style="font-size:12px;color:var(--muted);" id="ds-meta"></div>
+          <pre id="ds-args" style="margin-top:8px;"></pre>
+          <div class="slack-actions">
+            <button class="btn btn-primary" onclick="decideDemo('APPROVE')">Approve Once</button>
+            <button class="btn" onclick="decideDemo('DENY')">Deny</button>
+            <button class="btn btn-danger" onclick="decideDemo('DENY_KILL')">Deny &amp; Kill Switch</button>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;font-size:12px;color:var(--muted);">Proxy Response:</div>
+        <pre id="demo-out">Click any scenario above to test the live F-44 MCP reverse proxy.</pre>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>Zero-rewrite drop-in integration</h2>
+      <p class="sub">Swap your MCP server URL and add one bearer token. No custom agent SDK required.</p>
+      <div class="tabs">
+        <button class="tab active" onclick="showCfg('claude', this)">Claude Code / Desktop</button>
+        <button class="tab" onclick="showCfg('cursor', this)">Cursor</button>
+        <button class="tab" onclick="showCfg('langgraph', this)">LangGraph</button>
+        <button class="tab" onclick="showCfg('openai', this)">OpenAI Agents SDK</button>
+        <button class="tab" onclick="showCfg('wrap', this)">Local Laptop (--wrap)</button>
+        <button class="tab" onclick="showCfg('docker', this)">Self-Host (Postgres)</button>
+      </div>
+      <div style="position:relative;">
+        <button class="btn" style="position:absolute;top:10px;right:10px;padding:4px 10px;font-size:12px;" onclick="copyActiveCfg(this)">Copy</button>
+      <pre id="cfg-claude"># Claude Code (Streamable HTTP — zero code changes)
+claude mcp add --transport http prod-db \
+  https://agenticaiproxy.com/t/YOUR_WORKSPACE/s/prod-db/mcp \
+  --header "Authorization: Bearer f44_tok_YOUR_TOKEN"
+
+# Claude Desktop (stdio-only config via included bridge)
+{
+  "mcpServers": {
+    "prod-db": {
+      "command": "python3",
+      "args": ["-m", "f44.stdio_bridge",
+               "--url", "https://agenticaiproxy.com/t/YOUR_WORKSPACE/s/prod-db/mcp",
+               "--token", "f44_tok_YOUR_TOKEN"]
+    }
+  }
+}</pre>
+      <pre id="cfg-cursor" class="hidden">// .cursor/mcp.json
+{
+  "mcpServers": {
+    "prod-db": {
+      "url": "https://agenticaiproxy.com/t/YOUR_WORKSPACE/s/prod-db/mcp",
+      "headers": {
+        "Authorization": "Bearer f44_tok_YOUR_TOKEN"
+      }
+    }
+  }
+}</pre>
+      <pre id="cfg-langgraph" class="hidden">from langchain_mcp_adapters.client import MultiServerMCPClient
+
+client = MultiServerMCPClient({
+    "prod-db": {
+        "transport": "streamable_http",
+        "url": "https://agenticaiproxy.com/t/YOUR_WORKSPACE/s/prod-db/mcp",
+        "headers": {"Authorization": "Bearer f44_tok_YOUR_TOKEN"},
+    }
+})
+tools = await client.get_tools()</pre>
+      <pre id="cfg-openai" class="hidden">from agents.mcp import MCPServerStreamableHttp
+
+server = MCPServerStreamableHttp(params={
+    "url": "https://agenticaiproxy.com/t/YOUR_WORKSPACE/s/prod-db/mcp",
+    "headers": {"Authorization": "Bearer f44_tok_YOUR_TOKEN"},
+})</pre>
+      <pre id="cfg-wrap" class="hidden"># Protect ANY local stdio MCP server right on your laptop — ZERO Docker, ZERO cloud!
+python3 -m f44.stdio_bridge \
+  --wrap "npx -y @modelcontextprotocol/server-filesystem /tmp" \
+  --policy-file ./f44_policies.json</pre>
+      <pre id="cfg-docker" class="hidden"># Starts PostgreSQL 16 + F-44 MCP Gate v3.1
+cp .env.example .env   # set F44_MASTER_KEY &amp; POSTGRES_PASSWORD
+docker compose up -d
+# Dashboard: http://localhost:8010/app</pre>
+      </div>
+    </section>
+
+    <section id="pricing">
+      <h2>Honest open-core pricing</h2>
+      <p class="sub">Inspect the full code under Apache-2.0 and self-host for free. Pay only if you want us to run and support it for you.</p>
+      <div class="grid-4">
+        <div class="card">
+          <h3>Self-Hosted Open Core</h3>
+          <div class="price">$0</div>
+          <div style="font-size:12px;color:var(--muted);">Free forever · Apache-2.0</div>
+          <ul>
+            <li>Full transparent MCP proxy</li>
+            <li>Poisoning scan &amp; rug-pull pinning</li>
+            <li>Response secret DLP</li>
+            <li>Slack approvals &amp; kill switch</li>
+            <li>PostgreSQL + multi-tenant RBAC</li>
+          </ul>
+        </div>
+        <div class="card hl">
+          <h3>Managed Cloud Pro</h3>
+          <div class="price">$29<span style="font-size:14px;color:var(--muted);">/mo</span></div>
+          <div style="font-size:12px;color:var(--muted);">Per workspace</div>
+          <ul>
+            <li>Up to 10 upstream MCP servers</li>
+            <li>Unlimited Slack &amp; webhook holds</li>
+            <li>30-day audit chain retention</li>
+            <li>CSV / JSON exports</li>
+            <li>Managed updates &amp; backups</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Managed Cloud Team</h3>
+          <div class="price">$99<span style="font-size:14px;color:var(--muted);">/mo</span></div>
+          <div style="font-size:12px;color:var(--muted);">Per workspace</div>
+          <ul>
+            <li>Unlimited MCP servers &amp; tokens</li>
+            <li>Multi-user RBAC roles</li>
+            <li>90-day audit retention</li>
+            <li>Priority onboarding &amp; support</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Design Partners</h3>
+          <div class="price">Custom</div>
+          <div style="font-size:12px;color:var(--muted);">Early teams</div>
+          <ul>
+            <li>Custom retention &amp; SIEM export</li>
+            <li>Private deployment help</li>
+            <li>Direct engineering channel</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>F-44 MCP Gate v3.0 · Apache-2.0 Open Core · <code>agenticaiproxy.com</code></div>
+      <div style="display:flex;gap:16px;">
+        <a href="/app">Dashboard</a>
+        <a href="/api/v1/health">Health</a>
+        <a href="/legal/license">Apache-2.0</a>
+        <a href="/legal/privacy">Privacy</a>
+        <a href="/legal/terms">Terms</a>
+      </div>
+    </footer>
+  </div>
+
+<script>
+  let activeApprovalId = null;
+
+  let activeCfgId = 'claude';
+  function showCfg(id, btn) {
+    activeCfgId = id;
+    document.querySelectorAll('#quickstart .tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    ['claude','cursor','langgraph','openai','wrap','docker'].forEach(k => {
+      document.getElementById('cfg-' + k).classList.toggle('hidden', k !== id);
+    });
+  }
+  async function copyActiveCfg(btn) {
+    const txt = document.getElementById('cfg-' + activeCfgId).textContent;
+    await navigator.clipboard.writeText(txt).catch(() => {});
+    const old = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = old, 1500);
+  }
+
+  async function runDemo(scenario) {
+    const out = document.getElementById('demo-out');
+    const slack = document.getElementById('demo-slack');
+    slack.classList.add('hidden');
+    out.textContent = 'Sending real MCP JSON-RPC request through F-44 proxy...';
+    try {
+      const res = await fetch('/api/v1/demo/trigger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scenario })
+      });
+      const data = await res.json();
+      if (data.mode === 'pending_approval') {
+        activeApprovalId = data.approval.id;
+        document.getElementById('ds-tool').textContent = data.approval.tool_name;
+        document.getElementById('ds-meta').textContent =
+          'Matched rule: ' + data.approval.rule_name + ' | args_sha256: ' + String(data.approval.args_sha256).slice(0,16) + '... | MCP HTTP call is PAUSED waiting for you';
+        document.getElementById('ds-args').textContent = JSON.stringify(data.approval.arguments_redacted, null, 2);
+        slack.classList.remove('hidden');
+        out.textContent = 'HTTP request paused inside F-44 awaiting human Slack decision (' + activeApprovalId + '). Click a button above!' +
+          (data.sanitized_fetch_response ? '\n\nSanitized untrusted fetch output:\n' + data.sanitized_fetch_response : '') +
+          (data.note ? '\n\n' + data.note : '');
+      } else {
+        out.textContent = JSON.stringify(data, null, 2);
+      }
+    } catch (e) {
+      out.textContent = 'Error: ' + e.message;
+    }
+  }
+
+  async function decideDemo(decision) {
+    if (!activeApprovalId) return;
+    const out = document.getElementById('demo-out');
+    const slack = document.getElementById('demo-slack');
+    try {
+      const res = await fetch('/api/v1/demo/decide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approval_id: activeApprovalId, decision })
+      });
+      const data = await res.json();
+      slack.classList.add('hidden');
+      activeApprovalId = null;
+      out.textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+      out.textContent = 'Error: ' + e.message;
+    }
+  }
+</script>
+</body>
+</html>
