@@ -11,7 +11,7 @@ COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY f44 /app/f44
-COPY gate_server.py index.html f44_prism_logo.svg favicon.ico README.md LICENSE TERMS_OF_SERVICE.md PRIVACY_POLICY.md /app/
+COPY gate_server.py index.html f44_prism_logo.svg f44_hero_gates.jpg f44_tile_bg.jpg favicon.ico README.md LICENSE TERMS_OF_SERVICE.md PRIVACY_POLICY.md /app/
 
 RUN adduser --disabled-password --gecos "" f44user \
     && mkdir -p /app/data \

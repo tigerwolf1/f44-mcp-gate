@@ -1,6 +1,7 @@
 """
-Multi-Tenant Operator Dashboard UI (`/app`) for F-44 MCP Gate v3.0.
-Clean, responsive, zero external CDNs, full XSS escaping via `textContent`/`esc()`.
+Multi-Tenant Operator Dashboard UI (`/app`) for F-44 MCP Gate v3.1.
+White clean-room laboratory + PCB circuit + F-44 glass tile backdrop.
+Zero external CDNs, full XSS escaping via `textContent`/`esc()`.
 """
 
 DASHBOARD_HTML = r"""<!DOCTYPE html>
@@ -8,103 +9,296 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>F-44 MCP Gate — Workspace Dashboard</title>
+  <title>F-44 | Agentic AI Proxy — Workspace Dashboard</title>
   <link rel="icon" href="/favicon.ico" />
   <style>
     :root {
-      --bg: #0b0e13;
-      --surface: #121720;
-      --surface-2: #181f2b;
-      --border: #253042;
-      --text: #e6edf6;
-      --muted: #8fa0b5;
-      --accent: #c8f542;
-      --accent-ink: #0a1204;
-      --danger: #ff4d5e;
-      --warn: #ffb020;
-      --ok: #38d996;
+      --bg: #f6f8fa;
+      --surface: rgba(255, 255, 255, 0.88);
+      --surface-2: #f1f4f8;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.20);
+      --text: #0b0d11;
+      --muted: #4b5563;
+      --accent: #f25c05;
+      --accent-ink: #ffffff;
+      --danger: #e53935;
+      --warn: #d97706;
+      --ok: #10a352;
+      --term-bg: #0c1016;
+      --term-ink: #e6edf5;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, Helvetica, Arial, sans-serif;
     }
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+    html {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      position: relative;
+      isolation: isolate;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    /* Subtle white-on-white PCB circuit pattern across the entire dashboard */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      pointer-events: none;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%230f172a' stroke-opacity='0.07' stroke-width='1'%3E%3Cpath d='M0 24h36l12 12h72M0 84h52l14-14h54M30 0v28l12 12v80M90 0v54l-14 14v52'/%3E%3Ccircle cx='36' cy='24' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='90' cy='54' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='52' cy='84' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='42' cy='40' r='2' fill='%23d4af37' fill-opacity='0.38' stroke='none'/%3E%3C/g%3E%3C/svg%3E");
+      background-size: 240px 240px;
+    }
+    /* Glowing orange F glass tile backdrop anchored bottom-right */
+    body::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-image:
+        linear-gradient(115deg, rgba(246, 248, 250, 0.86) 0%, rgba(246, 248, 250, 0.42) 48%, rgba(246, 248, 250, 0.04) 100%),
+        url("/v1/assets/f-tile-bg.jpg");
+      background-size: cover;
+      background-position: right bottom;
+      background-repeat: no-repeat;
+      opacity: 0.96;
+    }
     a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
     .container { max-width: 1220px; margin: 0 auto; padding: 20px; }
-    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface); }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
-    .badge { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-    .badge.ok { color: var(--ok); border-color: rgba(56,217,150,.35); background: rgba(56,217,150,.08); }
-    .badge.danger { color: var(--danger); border-color: rgba(255,77,94,.4); background: rgba(255,77,94,.12); }
-    .badge.warn { color: var(--warn); border-color: rgba(255,176,32,.4); background: rgba(255,176,32,.1); }
-    .btn { cursor: pointer; font-family: inherit; font-weight: 600; font-size: 13px; border-radius: 6px; padding: 8px 14px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); transition: opacity .15s; }
-    .btn:hover { opacity: .9; }
-    .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    .header-shell { position: sticky; top: 14px; z-index: 40; padding: 14px 20px 0; }
+    header {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px 10px 20px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.95);
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
+    .brand-link { display: inline-flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; }
+    .brand-link:hover { text-decoration: none; }
+    .brand-sep { color: rgba(15, 23, 42, 0.22); font-weight: 400; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { color: #0a7a3c; border-color: rgba(16, 163, 82, 0.3); background: rgba(16, 163, 82, 0.10); }
+    .badge.danger { color: #b91c1c; border-color: rgba(229, 57, 53, 0.32); background: rgba(229, 57, 53, 0.10); }
+    .badge.warn { color: #b45309; border-color: rgba(217, 119, 6, 0.32); background: rgba(217, 119, 6, 0.10); }
+    .btn {
+      cursor: pointer;
+      font-family: inherit;
+      font-weight: 650;
+      font-size: 13px;
+      border-radius: 999px;
+      padding: 8px 16px;
+      border: 1px solid var(--border-strong);
+      background: #ffffff;
+      color: var(--text);
+      transition: transform .15s, background .15s, border-color .15s;
+    }
+    .btn:hover { background: var(--surface-2); border-color: var(--text); transform: translateY(-1px); }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); box-shadow: 0 6px 16px rgba(242, 92, 5, 0.22); }
+    .btn-primary:hover { background: #dd5200; border-color: #dd5200; }
     .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
-    .btn-sm { padding: 5px 10px; font-size: 12px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
-    .card h2 { margin: 0 0 12px; font-size: 15px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
-    input, select, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 9px 11px; font-size: 14px; font-family: inherit; }
-    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
-    .tab { padding: 7px 13px; border-radius: 6px; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 600; }
-    .tab.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    .btn-danger:hover { background: #c62828; border-color: #c62828; }
+    .btn-sm { padding: 5px 12px; font-size: 12px; }
+    .card {
+      background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      margin-bottom: 16px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 { margin: 0 0 12px; font-size: 16px; letter-spacing: -0.02em; color: var(--text); }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+    input, select, textarea {
+      width: 100%;
+      background: #ffffff;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 14px;
+      font-family: inherit;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(242, 92, 5, 0.14);
+    }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
+    .tab {
+      padding: 8px 15px;
+      border-radius: 999px;
+      cursor: pointer;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.88);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      transition: all .15s;
+    }
+    .tab:hover { color: var(--text); border-color: var(--text); }
+    .tab.active { background: var(--text); color: #ffffff; border-color: var(--text); }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 650; font-size: 12px; }
     .table-wrap { overflow-x: auto; }
     pre, code { font-family: var(--mono); }
-    pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 12px; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
-    .kill-banner { background: rgba(255,77,94,.12); border: 1px solid var(--danger); color: #ffd4d8; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    pre {
+      background: var(--term-bg);
+      color: var(--term-ink);
+      border: 1px solid rgba(15, 23, 42, 0.18);
+      border-radius: 10px;
+      padding: 13px 15px;
+      overflow-x: auto;
+      font-size: 12px;
+      margin: 8px 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .kill-banner {
+      background: rgba(229, 57, 53, 0.08);
+      border: 1px solid rgba(229, 57, 53, 0.45);
+      color: #991b1b;
+      padding: 12px 16px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
     .hidden { display: none !important; }
-    .toast { margin: 10px 0; padding: 10px 12px; border-radius: 6px; font-family: var(--mono); font-size: 12px; border: 1px solid var(--border); background: var(--surface-2); }
-    .toast.err { border-color: var(--danger); color: #ff99a4; }
-    .toast.ok { border-color: var(--ok); color: var(--ok); }
-    .row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .toast {
+      margin: 10px 0 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+    }
+    .toast.err { border-color: rgba(229, 57, 53, 0.45); color: #b91c1c; background: rgba(254, 242, 242, 0.96); }
+    .toast.ok { border-color: rgba(16, 163, 82, 0.4); color: #0a7a3c; background: rgba(240, 253, 244, 0.96); }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .auth-eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 8px;
+      text-align: center;
+    }
+    .auth-title {
+      margin: 0 0 8px;
+      text-align: center;
+      font-size: clamp(26px, 3vw, 34px);
+      letter-spacing: -0.035em;
+      color: var(--text);
+    }
+    .auth-sub {
+      margin: 0 auto 24px;
+      text-align: center;
+      max-width: 520px;
+      color: var(--muted);
+      font-size: 14.5px;
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <a href="/" style="color:var(--text);">F-44 MCP Gate</a>
-      <span class="badge">v3.0 Open-Core</span>
-      <span id="db-badge" class="badge">db: loading</span>
-    </div>
-    <div id="header-auth" class="row-actions hidden">
-      <span id="tenant-pill" class="badge ok"></span>
-      <span id="role-pill" class="badge"></span>
-      <button id="kill-toggle-btn" class="btn btn-danger btn-sm" onclick="toggleKillSwitch()">Kill Switch</button>
-      <button class="btn btn-sm" onclick="logout()">Sign Out</button>
-    </div>
-  </header>
+  <div class="header-shell">
+    <header>
+      <div class="brand">
+        <a href="/" class="brand-link">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 3H20L18.2 7.2H8.8V10.6H16.6L14.9 14.6H8.8V21H4V3Z" fill="#F25C05"/>
+          </svg>
+          <span>F-44</span>
+          <span class="brand-sep">|</span>
+          <span style="font-weight:500;">Agentic AI Proxy</span>
+        </a>
+        <span class="badge">v3.1 Open-Core</span>
+        <span id="db-badge" class="badge">db: loading</span>
+      </div>
+      <div id="header-auth" class="row-actions hidden">
+        <span id="tenant-pill" class="badge ok"></span>
+        <span id="role-pill" class="badge"></span>
+        <button id="kill-toggle-btn" class="btn btn-danger btn-sm" onclick="toggleKillSwitch()">Kill Switch</button>
+        <button class="btn btn-sm" onclick="logout()">Sign Out</button>
+      </div>
+    </header>
+  </div>
 
   <div class="container">
     <div id="global-msg" class="toast hidden"></div>
 
     <!-- Auth View -->
-    <div id="auth-view" class="grid-2" style="max-width:760px;margin:32px auto;">
-      <div class="card">
-        <h2>Sign In</h2>
-        <label>Email</label>
-        <input id="login-email" type="email" placeholder="you@company.com" />
-        <label>Password</label>
-        <input id="login-password" type="password" placeholder="Min 10 characters" />
-        <div style="margin-top:14px;">
-          <button class="btn btn-primary" onclick="doLogin()">Sign In</button>
+    <div id="auth-view" style="max-width:780px;margin:40px auto;">
+      <div class="auth-eyebrow">F-44 Workspace Control Plane</div>
+      <h1 class="auth-title">Approve every risky MCP call.</h1>
+      <p class="auth-sub">Manage upstream MCP servers, encrypted vault headers, Slack HITL approvals, policy rules, cumulative budgets, and tamper-evident audit chains.</p>
+      <div class="grid-2">
+        <div class="card">
+          <h2>Sign In</h2>
+          <label>Email</label>
+          <input id="login-email" type="email" placeholder="you@company.com" />
+          <label>Password</label>
+          <input id="login-password" type="password" placeholder="Min 10 characters" />
+          <div style="margin-top:16px;">
+            <button class="btn btn-primary" onclick="doLogin()">Sign In</button>
+          </div>
         </div>
-      </div>
-      <div class="card">
-        <h2>Create Workspace</h2>
-        <label>Workspace Name</label>
-        <input id="su-ws" placeholder="Acme Security" />
-        <label>Your Name</label>
-        <input id="su-name" placeholder="Alex Rivera" />
-        <label>Work Email</label>
-        <input id="su-email" type="email" placeholder="alex@acme.io" />
-        <label>Password (10+ chars)</label>
-        <input id="su-password" type="password" placeholder="Strong passphrase" />
-        <div style="margin-top:14px;">
-          <button class="btn btn-primary" onclick="doSignup()">Create Workspace</button>
+        <div class="card">
+          <h2>Create Workspace</h2>
+          <label>Workspace Name</label>
+          <input id="su-ws" placeholder="Acme Security" />
+          <label>Your Name</label>
+          <input id="su-name" placeholder="Alex Rivera" />
+          <label>Work Email</label>
+          <input id="su-email" type="email" placeholder="alex@acme.io" />
+          <label>Password (10+ chars)</label>
+          <input id="su-password" type="password" placeholder="Strong passphrase" />
+          <div style="margin-top:16px;">
+            <button class="btn btn-primary" onclick="doSignup()">Create Workspace</button>
+          </div>
         </div>
       </div>
     </div>

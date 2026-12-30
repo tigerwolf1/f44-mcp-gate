@@ -661,15 +661,76 @@ def create_app(
             return Response(content=p.read_bytes(), media_type="image/svg+xml")
         return Response(status_code=204)
 
+    @app.get("/v1/assets/hero-gates.jpg", include_in_schema=False)
+    async def hero_gates_jpg() -> Response:
+        p = root_dir / "f44_hero_gates.jpg"
+        if p.is_file():
+            return Response(
+                content=p.read_bytes(),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=204)
+
+    @app.get("/v1/assets/f-tile-bg.jpg", include_in_schema=False)
+    async def f_tile_bg_jpg() -> Response:
+        p = root_dir / "f44_tile_bg.jpg"
+        if p.is_file():
+            return Response(
+                content=p.read_bytes(),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=204)
+
     def _render_md_doc(filename: str, title: str) -> HTMLResponse:
         p = root_dir / filename
         if not p.is_file():
             raise HTTPException(status_code=404, detail=f"{filename} not found.")
         body = _html.escape(p.read_text(encoding="utf-8"))
+        esc_title = _html.escape(title)
         return HTMLResponse(
-            f"<!doctype html><html><head><meta charset='utf-8'><title>{_html.escape(title)}</title>"
-            "<style>body{background:#0b0e13;color:#e6edf6;font-family:ui-monospace,monospace;max-width:900px;margin:40px auto;padding:0 20px;line-height:1.6;}pre{white-space:pre-wrap;}</style>"
-            f"</head><body><a href='/' style='color:#c8f542'>&larr; Back to agenticaiproxy.com</a><h1>{_html.escape(title)}</h1><pre>{body}</pre></body></html>"
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>{esc_title} — F-44 | Agentic AI Proxy</title>"
+            "<link rel='icon' href='/favicon.ico'>"
+            "<style>"
+            "*{box-sizing:border-box}"
+            "html{margin:0;padding:0;background:#f6f8fa}"
+            "body{margin:0;padding:0;min-height:100vh;position:relative;isolation:isolate;background:transparent;color:#0b0d11;"
+            "font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Inter,Helvetica,Arial,sans-serif;"
+            "line-height:1.55;-webkit-font-smoothing:antialiased}"
+            "body::before{content:'';position:fixed;inset:0;z-index:-2;pointer-events:none;"
+            "background-color:transparent;"
+            "background-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%230f172a' stroke-opacity='0.07' stroke-width='1'%3E%3Cpath d='M0 24h36l12 12h72M0 84h52l14-14h54M30 0v28l12 12v80M90 0v54l-14 14v52'/%3E%3Ccircle cx='36' cy='24' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='90' cy='54' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='52' cy='84' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='42' cy='40' r='2' fill='%23d4af37' fill-opacity='0.38' stroke='none'/%3E%3C/g%3E%3C/svg%3E\");"
+            "background-size:240px 240px}"
+            "body::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;"
+            "background-image:linear-gradient(115deg,rgba(246,248,250,0.86) 0%,rgba(246,248,250,0.42) 48%,rgba(246,248,250,0.04) 100%),url('/v1/assets/f-tile-bg.jpg');"
+            "background-size:cover;background-position:right bottom;background-repeat:no-repeat;opacity:0.96}"
+            ".nav-shell{position:sticky;top:14px;z-index:20;padding:0 20px;margin-top:14px}"
+            ".topbar{max-width:980px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;"
+            "padding:10px 14px 10px 18px;border-radius:14px;background:rgba(255,255,255,0.88);"
+            "backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);"
+            "border:1px solid rgba(255,255,255,0.92);box-shadow:0 8px 28px rgba(15,23,42,0.06)}"
+            ".brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;color:#0b0d11;text-decoration:none;letter-spacing:-0.02em}"
+            ".sep{color:rgba(15,23,42,0.22);font-weight:400}"
+            ".back{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:999px;"
+            "border:1.25px solid #0b0d11;background:#fff;color:#0b0d11;text-decoration:none;font-size:13px;font-weight:600}"
+            ".back:hover{background:#0b0d11;color:#fff}"
+            ".wrap{max-width:980px;margin:28px auto 64px;padding:0 20px}"
+            ".doc{background:rgba(255,255,255,0.90);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);"
+            "border:1px solid rgba(15,23,42,0.09);border-radius:16px;padding:32px;box-shadow:0 14px 36px rgba(15,23,42,0.055)}"
+            ".eyebrow{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#f25c05;margin-bottom:8px}"
+            "h1{margin:0 0 20px;font-size:clamp(24px,3vw,32px);letter-spacing:-0.03em;color:#0b0d11}"
+            "pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.65;color:#1f2937}"
+            "</style></head><body>"
+            "<div class='nav-shell'><nav class='topbar'>"
+            "<a class='brand' href='/'><svg width='22' height='22' viewBox='0 0 24 24' fill='none'><path d='M4 3H20L18.2 7.2H8.8V10.6H16.6L14.9 14.6H8.8V21H4V3Z' fill='#F25C05'/></svg>"
+            "<span>F-44</span><span class='sep'>|</span><span style='font-weight:500'>Agentic AI Proxy</span></a>"
+            "<a class='back' href='/'>&larr; Back to agenticaiproxy.com</a>"
+            "</nav></div>"
+            f"<main class='wrap'><article class='doc'><div class='eyebrow'>Legal &amp; Governance</div><h1>{esc_title}</h1><pre>{body}</pre></article></main>"
+            "</body></html>"
         )
 
     @app.get("/legal/license", response_class=HTMLResponse, include_in_schema=False)
