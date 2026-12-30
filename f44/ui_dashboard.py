@@ -60,7 +60,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%230f172a' stroke-opacity='0.07' stroke-width='1'%3E%3Cpath d='M0 24h36l12 12h72M0 84h52l14-14h54M30 0v28l12 12v80M90 0v54l-14 14v52'/%3E%3Ccircle cx='36' cy='24' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='90' cy='54' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='52' cy='84' r='2.3' fill='%23ffffff'/%3E%3Ccircle cx='42' cy='40' r='2' fill='%23d4af37' fill-opacity='0.38' stroke='none'/%3E%3C/g%3E%3C/svg%3E");
       background-size: 240px 240px;
     }
-    /* Glowing orange F glass tile backdrop anchored bottom-right */
+    /* Glowing orange F glass tile backdrop shifted right so the full F shield stays visible */
     body::after {
       content: "";
       position: fixed;
@@ -68,12 +68,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       z-index: -1;
       pointer-events: none;
       background-image:
-        linear-gradient(115deg, rgba(246, 248, 250, 0.86) 0%, rgba(246, 248, 250, 0.42) 48%, rgba(246, 248, 250, 0.04) 100%),
+        linear-gradient(180deg, #f6f8fa 0%, rgba(246, 248, 250, 0.92) 22%, rgba(246, 248, 250, 0) 44%),
+        linear-gradient(100deg, rgba(246, 248, 250, 0.90) 0%, rgba(246, 248, 250, 0.35) 52%, rgba(246, 248, 250, 0.0) 70%),
         url("/v1/assets/f-tile-bg.jpg");
-      background-size: cover;
-      background-position: right bottom;
+      background-size: cover, cover, min(1180px, 80vw) auto;
+      background-position: center, center, calc(100% + 110px) bottom;
       background-repeat: no-repeat;
-      opacity: 0.96;
+      opacity: 0.98;
     }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
@@ -217,6 +218,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     .toast.err { border-color: rgba(229, 57, 53, 0.45); color: #b91c1c; background: rgba(254, 242, 242, 0.96); }
     .toast.ok { border-color: rgba(16, 163, 82, 0.4); color: #0a7a3c; background: rgba(240, 253, 244, 0.96); }
     .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .auth-wrap {
+      max-width: 780px;
+      margin: 40px auto;
+    }
     .auth-eyebrow {
       font-family: var(--mono);
       font-size: 11px;
@@ -240,6 +245,18 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       max-width: 520px;
       color: var(--muted);
       font-size: 14.5px;
+    }
+    @media (min-width: 1080px) {
+      .auth-wrap {
+        max-width: 680px;
+        margin: 44px auto 44px clamp(16px, 3vw, 56px);
+      }
+      .auth-eyebrow,
+      .auth-title,
+      .auth-sub {
+        text-align: left;
+        margin-left: 0;
+      }
     }
   </style>
 </head>
@@ -271,7 +288,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div id="global-msg" class="toast hidden"></div>
 
     <!-- Auth View -->
-    <div id="auth-view" style="max-width:780px;margin:40px auto;">
+    <div id="auth-view" class="auth-wrap">
       <div class="auth-eyebrow">F-44 Workspace Control Plane</div>
       <h1 class="auth-title">Approve every risky MCP call.</h1>
       <p class="auth-sub">Manage upstream MCP servers, encrypted vault headers, Slack HITL approvals, policy rules, cumulative budgets, and tamper-evident audit chains.</p>
