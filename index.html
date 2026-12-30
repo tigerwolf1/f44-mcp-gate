@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>F-44 | Agentic AI Proxy — Trust AI agents. One proxy URL. Scan. Pause. Approve.</title>
   <meta name="description" content="The transparent MCP security gate between autonomous agents and live infrastructure. Block tool poisoning, silent rug pulls, and runaway spend — with instant Slack Approve, Deny, and Kill Switch controls." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://agenticaiproxy.com/" />
+  <meta property="og:title" content="F-44 | Trust AI agents. One proxy URL. Scan. Pause. Approve." />
+  <meta property="og:description" content="Apache-2.0 drop-in MCP reverse proxy with Slack Approve/Kill, rug-pull pinning, taint tracking, rolling budgets &amp; secret DLP. Try 8 live attacks — no signup." />
+  <meta property="og:image" content="https://agenticaiproxy.com/v1/assets/og-card.jpg" />
+  <meta property="og:image:alt" content="F-44 Open-Core MCP Firewall — Skip the Kubernetes wall. Live in 2 minutes." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="F-44 | Trust AI agents. One proxy URL. Scan. Pause. Approve." />
+  <meta name="twitter:description" content="Apache-2.0 drop-in MCP reverse proxy with Slack Approve/Kill, rug-pull pinning, rolling budgets &amp; secret DLP. Zero SDK rewrites." />
+  <meta name="twitter:image" content="https://agenticaiproxy.com/v1/assets/og-card.jpg" />
   <link rel="icon" href="/favicon.ico" />
   <style>
     :root {
@@ -330,6 +340,66 @@
     .pill-danger {
       background: var(--danger);
       color: #ffffff;
+    }
+
+    /* ---------- 10s Film Lightbox Modal ---------- */
+    .reel-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 120;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .reel-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(11, 13, 17, 0.78);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    .reel-dialog {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 960px;
+      background: #0c1016;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.52);
+    }
+    .reel-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      color: #e6edf5;
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+    }
+    .reel-close {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .reel-close:hover { background: rgba(255, 255, 255, 0.18); }
+    .reel-video {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      display: block;
+      background: #000000;
     }
     .hero-micro {
       font-size: 12px;
@@ -808,6 +878,7 @@
           </ul>
           <div class="hero-ctas">
             <a href="#demo" class="pill-btn pill-dark">Try live demo <span aria-hidden="true">&#8599;</span></a>
+            <button type="button" class="pill-btn pill-orange" onclick="openReelModal()">Watch 13s film <span aria-hidden="true">&#9654;</span></button>
             <a href="https://github.com/tigerwolf1/f44-mcp-gate" target="_blank" rel="noopener" class="pill-btn pill-outline">View GitHub</a>
           </div>
           <div class="hero-micro">
@@ -1086,7 +1157,39 @@ docker compose up -d
     </div>
   </footer>
 
+  <!-- 13s F-44 Stealth Bomber Film Lightbox Modal -->
+  <div id="reel-modal" class="reel-modal hidden" role="dialog" aria-modal="true" aria-label="F-44 13-second stealth interceptor film">
+    <div class="reel-backdrop" onclick="closeReelModal()"></div>
+    <div class="reel-dialog">
+      <div class="reel-bar">
+        <span>F-44 STEALTH INTERCEPTOR &middot; 13s FILM</span>
+        <button type="button" class="reel-close" onclick="closeReelModal()" aria-label="Close video">Close &times;</button>
+      </div>
+      <video id="reel-video" class="reel-video" controls playsinline preload="none" poster="/v1/assets/og-card.jpg">
+        <source src="/v1/assets/f44-reel.mp4" type="video/mp4" />
+      </video>
+    </div>
+  </div>
+
 <script>
+  function openReelModal() {
+    const modal = document.getElementById('reel-modal');
+    const vid = document.getElementById('reel-video');
+    if (!modal || !vid) return;
+    modal.classList.remove('hidden');
+    vid.currentTime = 0;
+    const p = vid.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  }
+  function closeReelModal() {
+    const modal = document.getElementById('reel-modal');
+    const vid = document.getElementById('reel-video');
+    if (vid) vid.pause();
+    if (modal) modal.classList.add('hidden');
+  }
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') closeReelModal();
+  });
   let activeApprovalId = null;
   let activeCfgId = 'claude';
 

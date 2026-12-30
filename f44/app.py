@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import Cookie, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 import httpx
 from pydantic import BaseModel, Field
 
@@ -695,6 +695,28 @@ def create_app(
                 headers={"Cache-Control": "public, max-age=86400"},
             )
         return Response(status_code=204)
+
+    @app.get("/v1/assets/og-card.jpg", include_in_schema=False)
+    async def og_card_jpg() -> Response:
+        p = root_dir / "f44_og_card.jpg"
+        if p.is_file():
+            return Response(
+                content=p.read_bytes(),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=204)
+
+    @app.get("/v1/assets/f44-reel.mp4", include_in_schema=False)
+    async def f44_reel_mp4() -> Response:
+        p = root_dir / "f44_demo_reel.mp4"
+        if p.is_file():
+            return FileResponse(
+                p,
+                media_type="video/mp4",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=404)
 
     def _render_md_doc(filename: str, title: str) -> HTMLResponse:
         p = root_dir / filename
