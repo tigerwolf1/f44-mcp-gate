@@ -37,6 +37,14 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .approvals import ApprovalCoordinator
 from .auth import SESSION_COOKIE_NAME, require_role, resolve_session
+from .billing import (
+    StripeApiError,
+    StripeBillingConfig,
+    StripeClient,
+    billing_mode,
+    plan_tier_for_price_id,
+    verify_stripe_signature,
+)
 from .crypto import (
     SecretVault,
     generate_opaque_token,
@@ -177,6 +185,10 @@ class KillSwitchRequest(BaseModel):
     active: bool
     server_id: Optional[str] = None
     reason: str = Field(default="", max_length=300)
+
+
+class BillingCheckoutRequest(BaseModel):
+    plan_tier: Literal["cloud_pro", "cloud_team"]
 
 
 class DemoCallRequest(BaseModel):
@@ -361,6 +373,7 @@ def create_app(
     upstream_client: Optional[httpx.AsyncClient] = None,
     allow_private_upstreams_override: Optional[bool] = None,
     notification_http_client: Optional[httpx.AsyncClient] = None,
+    stripe_transport: Optional[httpx.AsyncBaseTransport] = None,
     poll_interval_seconds: float = 0.1,
 ) -> FastAPI:
     db = Database(database_url=database_url)
@@ -759,6 +772,7 @@ def create_app(
             "version": __version__,
             "license": "Apache-2.0",
             "database_backend": db.backend_name,
+            "stripe_mode": billing_mode(),
             "transports": ["streamable_http_2025_03_26", "legacy_sse_2024_11_05", "stdio_bridge_and_local_wrap"],
             "features": [
                 "transparent_mcp_proxy",
@@ -782,6 +796,252 @@ def create_app(
     @app.get("/api/v1/plans")
     async def list_plans() -> Dict[str, Any]:
         return {"plans": get_plans()}
+
+    # ========================================================================
+    # Stripe Billing (Checkout, Portal & Signed Idempotent Webhooks)
+    # ========================================================================
+
+    def _public_base_url(request: Request) -> str:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",", 1)[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "https"
+        host = (request.headers.get("host") or request.url.netloc or "agenticaiproxy.com").strip()
+        return f"{proto}://{host}"
+
+    @app.get("/api/v1/billing/status")
+    async def billing_status(
+        authorization: Optional[str] = Header(default=None),
+        f44_session: Optional[str] = Cookie(default=None),
+    ) -> Dict[str, Any]:
+        ses = resolve_session(db, authorization, f44_session)
+        tenant_id = str(ses["tenant_id"])
+        cfg = StripeBillingConfig.from_env()
+        billing = db.get_tenant_billing(tenant_id)
+        plans = []
+        for p in get_plans():
+            entry = dict(p)
+            pid = str(entry.get("id") or "")
+            if pid in ("cloud_pro", "cloud_team"):
+                entry["price_configured"] = bool(cfg.price_id_for_tier(pid))
+                entry["checkout_ready"] = bool(cfg.secret_key and cfg.price_id_for_tier(pid))
+            plans.append(entry)
+        return {
+            "billing": billing,
+            "stripe_mode": cfg.mode(),
+            "checkout_configured": cfg.checkout_configured,
+            "webhook_configured": cfg.webhook_configured,
+            "missing_env": cfg.missing_env(),
+            "plans": plans,
+        }
+
+    @app.post("/api/v1/billing/checkout")
+    async def create_billing_checkout(
+        req: BillingCheckoutRequest,
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+        f44_session: Optional[str] = Cookie(default=None),
+    ) -> Dict[str, Any]:
+        ses = resolve_session(db, authorization, f44_session)
+        require_role(ses, {"owner", "admin"})
+        cfg = StripeBillingConfig.from_env()
+        price_id = cfg.price_id_for_tier(req.plan_tier)
+        if not cfg.secret_key or not price_id:
+            raise HTTPException(
+                status_code=503,
+                detail="STRIPE_NOT_CONFIGURED: Set STRIPE_SECRET_KEY and the target STRIPE_PRICE_* env var.",
+            )
+
+        tenant_id = str(ses["tenant_id"])
+        tenant_slug = str(ses["tenant_slug"])
+        billing = db.get_tenant_billing(tenant_id)
+        client = StripeClient(cfg, transport=stripe_transport)
+        try:
+            customer_id = await client.ensure_customer(
+                tenant_id=tenant_id,
+                tenant_slug=tenant_slug,
+                email=str(ses["email"]),
+                existing_customer_id=billing.get("stripe_customer_id") or None,
+            )
+            if customer_id != billing.get("stripe_customer_id"):
+                db.upsert_tenant_billing(tenant_id, stripe_customer_id=customer_id)
+            base_url = _public_base_url(request)
+            session = await client.create_checkout_session(
+                customer_id=customer_id,
+                price_id=price_id,
+                tenant_id=tenant_id,
+                plan_tier=req.plan_tier,
+                success_url=f"{base_url}/app?billing=success",
+                cancel_url=f"{base_url}/app?billing=canceled",
+            )
+        except StripeApiError as exc:
+            raise HTTPException(status_code=502 if exc.status_code >= 500 else exc.status_code, detail=exc.message) from exc
+
+        return {
+            "session_id": session["session_id"],
+            "url": session["url"],
+            "plan_tier": req.plan_tier,
+            "stripe_mode": cfg.mode(),
+        }
+
+    @app.post("/api/v1/billing/portal")
+    async def create_billing_portal(
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+        f44_session: Optional[str] = Cookie(default=None),
+    ) -> Dict[str, Any]:
+        ses = resolve_session(db, authorization, f44_session)
+        require_role(ses, {"owner", "admin"})
+        cfg = StripeBillingConfig.from_env()
+        if not cfg.secret_key:
+            raise HTTPException(
+                status_code=503,
+                detail="STRIPE_NOT_CONFIGURED: STRIPE_SECRET_KEY is not configured.",
+            )
+        tenant_id = str(ses["tenant_id"])
+        billing = db.get_tenant_billing(tenant_id)
+        customer_id = str(billing.get("stripe_customer_id") or "")
+        if not customer_id:
+            raise HTTPException(
+                status_code=400,
+                detail="NO_STRIPE_CUSTOMER: Start a subscription checkout before opening the billing portal.",
+            )
+        client = StripeClient(cfg, transport=stripe_transport)
+        try:
+            portal = await client.create_portal_session(
+                customer_id=customer_id,
+                return_url=f"{_public_base_url(request)}/app?tab=billing",
+            )
+        except StripeApiError as exc:
+            raise HTTPException(status_code=502 if exc.status_code >= 500 else exc.status_code, detail=exc.message) from exc
+        return portal
+
+    @app.post("/webhooks/stripe")
+    async def stripe_webhook(request: Request) -> JSONResponse:
+        cfg = StripeBillingConfig.from_env()
+        if not cfg.webhook_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="STRIPE_WEBHOOK_NOT_CONFIGURED: STRIPE_WEBHOOK_SECRET is not set.",
+            )
+        raw_body = await request.body()
+        sig_header = request.headers.get("stripe-signature")
+        if not verify_stripe_signature(
+            raw_body=raw_body,
+            sig_header=sig_header,
+            webhook_secret=cfg.webhook_secret,
+        ):
+            raise HTTPException(status_code=400, detail="INVALID_STRIPE_SIGNATURE.")
+
+        try:
+            event = json.loads(raw_body.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid Stripe webhook JSON payload.") from exc
+
+        event_id = str(event.get("id") or "").strip()
+        event_type = str(event.get("type") or "").strip()
+        if not event_id or not event_type:
+            raise HTTPException(status_code=400, detail="Missing Stripe event id or type.")
+
+        obj = (event.get("data") or {}).get("object") or {}
+        metadata = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+        sub_details = obj.get("subscription_details") if isinstance(obj.get("subscription_details"), dict) else {}
+        sub_details_meta = (
+            sub_details.get("metadata")
+            if isinstance(sub_details.get("metadata"), dict)
+            else {}
+        )
+        customer_id = str(obj.get("customer") or "").strip()
+        tenant_id = str(
+            metadata.get("tenant_id")
+            or obj.get("client_reference_id")
+            or sub_details_meta.get("tenant_id")
+            or ""
+        ).strip()
+        if not tenant_id and customer_id:
+            tenant_id = db.get_tenant_id_by_stripe_customer(customer_id) or ""
+
+        if not db.record_stripe_webhook_event(event_id, event_type, tenant_id):
+            return JSONResponse({"received": True, "duplicate": True, "event_id": event_id})
+
+        if tenant_id and db.get_tenant_by_id(tenant_id) is not None:
+            meta_plan = str(metadata.get("plan_tier") or sub_details_meta.get("plan_tier") or "").strip()
+            if meta_plan not in ("cloud_free", "cloud_pro", "cloud_team", "enterprise"):
+                meta_plan = ""
+
+            if event_type == "checkout.session.completed":
+                sub_id = str(obj.get("subscription") or "").strip() or None
+                db.upsert_tenant_billing(
+                    tenant_id,
+                    stripe_customer_id=customer_id or None,
+                    stripe_subscription_id=sub_id,
+                    subscription_status="active",
+                    plan_tier=meta_plan or None,
+                )
+            elif event_type in ("customer.subscription.created", "customer.subscription.updated"):
+                sub_id = str(obj.get("id") or "").strip() or None
+                sub_status = str(obj.get("status") or "").strip().lower() or "active"
+                items_data = ((obj.get("items") or {}).get("data") or [])
+                price_id = ""
+                if items_data and isinstance(items_data[0], dict):
+                    price_obj = items_data[0].get("price") or {}
+                    if isinstance(price_obj, dict):
+                        price_id = str(price_obj.get("id") or "").strip()
+                mapped_tier = plan_tier_for_price_id(price_id, cfg) or (meta_plan or None)
+                cpe_raw = obj.get("current_period_end")
+                cpe = float(cpe_raw) if isinstance(cpe_raw, (int, float)) else None
+                cap = bool(obj.get("cancel_at_period_end")) if "cancel_at_period_end" in obj else None
+                next_plan: Optional[str] = None
+                if sub_status in ("active", "trialing") and mapped_tier:
+                    next_plan = mapped_tier
+                elif sub_status in ("canceled", "unpaid", "incomplete_expired"):
+                    next_plan = "cloud_free"
+                db.upsert_tenant_billing(
+                    tenant_id,
+                    stripe_customer_id=customer_id or None,
+                    stripe_subscription_id=sub_id,
+                    stripe_price_id=price_id or None,
+                    subscription_status=sub_status,
+                    current_period_end=cpe,
+                    cancel_at_period_end=cap,
+                    plan_tier=next_plan,
+                )
+            elif event_type == "customer.subscription.deleted":
+                sub_id = str(obj.get("id") or "").strip() or None
+                db.upsert_tenant_billing(
+                    tenant_id,
+                    stripe_customer_id=customer_id or None,
+                    stripe_subscription_id=sub_id,
+                    subscription_status="canceled",
+                    cancel_at_period_end=False,
+                    plan_tier="cloud_free",
+                )
+            elif event_type == "invoice.payment_failed":
+                sub_id = str(obj.get("subscription") or "").strip() or None
+                db.upsert_tenant_billing(
+                    tenant_id,
+                    stripe_customer_id=customer_id or None,
+                    stripe_subscription_id=sub_id,
+                    subscription_status="past_due",
+                )
+
+            db.append_audit_log(
+                vault=vault,
+                tenant_id=tenant_id,
+                mcp_method="billing/stripe_webhook",
+                tool_name=event_type,
+                decision="ALLOW",
+                reason=f"Processed Stripe event {event_id}",
+            )
+
+        return JSONResponse(
+            {
+                "received": True,
+                "duplicate": False,
+                "event_id": event_id,
+                "event_type": event_type,
+                "tenant_id": tenant_id or None,
+            }
+        )
 
     # ========================================================================
     # Auth & Multi-Tenant RBAC

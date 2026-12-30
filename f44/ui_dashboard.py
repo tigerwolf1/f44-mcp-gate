@@ -336,6 +336,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <button class="tab" data-tab="slack" onclick="switchTab('slack')">Slack &amp; Webhooks</button>
         <button class="tab" data-tab="audit" onclick="switchTab('audit')">Audit Chain</button>
         <button class="tab" data-tab="team" onclick="switchTab('team')">Team &amp; RBAC</button>
+        <button class="tab" data-tab="billing" onclick="switchTab('billing')">Billing</button>
       </div>
 
       <!-- Approvals Tab -->
@@ -622,6 +623,28 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
       </section>
+
+      <!-- Billing Tab -->
+      <section id="tab-billing" class="hidden">
+        <div class="card">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+            <div>
+              <h2 style="margin:0 0 6px;">Workspace Plan &amp; Stripe Billing</h2>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <span id="bill-plan-badge" class="badge ok">plan: loading</span>
+                <span id="bill-status-badge" class="badge">status: none</span>
+                <span id="bill-mode-badge" class="badge">stripe: unconfigured</span>
+              </div>
+            </div>
+            <div class="row-actions">
+              <button class="btn btn-sm" onclick="loadBilling()">Refresh</button>
+              <button id="bill-portal-btn" class="btn btn-sm hidden" onclick="openBillingPortal()">Manage Subscription</button>
+            </div>
+          </div>
+          <div id="bill-note" style="font-size:13px;color:var(--muted);margin-top:12px;"></div>
+        </div>
+        <div id="bill-plans-grid" class="grid-2"></div>
+      </section>
     </div>
   </div>
 
@@ -660,6 +683,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     try {
       const me = await api('/api/v1/auth/me');
       enterApp(me);
+      const qp = new URLSearchParams(location.search);
+      if (qp.get('billing') === 'success') {
+        switchTab('billing');
+        notify('Stripe checkout completed! Subscription status will sync via webhook.');
+      } else if (qp.get('billing') === 'canceled') {
+        switchTab('billing');
+        notify('Stripe checkout canceled — no charge was made.', true);
+      } else if (qp.get('tab') === 'billing') {
+        switchTab('billing');
+      }
     } catch (_) {
       document.getElementById('auth-view').classList.remove('hidden');
       document.getElementById('app-view').classList.add('hidden');
@@ -720,13 +753,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function switchTab(name) {
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-    ['approvals','servers','tokens','policies','budgets','slack','audit','team'].forEach(t => {
+    ['approvals','servers','tokens','policies','budgets','slack','audit','team','billing'].forEach(t => {
       document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
     });
   }
 
   async function refreshAll() {
-    await Promise.all([loadApprovals(), loadServers(), loadTokens(), loadPolicies(), loadBudgets(), loadTaints(), loadChannels(), loadAudit(), loadTeam()]);
+    await Promise.all([loadApprovals(), loadServers(), loadTokens(), loadPolicies(), loadBudgets(), loadTaints(), loadChannels(), loadAudit(), loadTeam(), loadBilling()]);
   }
 
   async function loadBudgets() {
@@ -1095,6 +1128,92 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       });
       notify('Team member added.');
       loadTeam();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function loadBilling() {
+    try {
+      const data = await api('/api/v1/billing/status');
+      const b = data.billing || {};
+      const mode = data.stripe_mode || 'unconfigured';
+      document.getElementById('bill-plan-badge').textContent = 'plan: ' + (b.plan_tier || 'cloud_free');
+      const stEl = document.getElementById('bill-status-badge');
+      const st = b.subscription_status || 'none';
+      stEl.textContent = 'status: ' + st;
+      stEl.className = 'badge ' + ((st === 'active' || st === 'trialing') ? 'ok' : ((st === 'past_due' || st === 'canceled') ? 'danger' : ''));
+      const modeEl = document.getElementById('bill-mode-badge');
+      modeEl.textContent = 'stripe: ' + mode;
+      modeEl.className = 'badge ' + (mode === 'live' ? 'ok' : (mode === 'test' ? 'warn' : ''));
+
+      const portalBtn = document.getElementById('bill-portal-btn');
+      portalBtn.classList.toggle('hidden', !b.stripe_customer_id || mode === 'unconfigured');
+
+      const noteEl = document.getElementById('bill-note');
+      if (mode === 'test') {
+        noteEl.textContent = 'Sandbox Test Mode active — test checkouts do not charge real cards.';
+      } else if (mode === 'unconfigured') {
+        noteEl.textContent = 'Stripe billing is not yet active on this instance. Missing env: ' + (data.missing_env || []).join(', ');
+      } else if (b.cancel_at_period_end && b.current_period_end) {
+        noteEl.textContent = 'Subscription scheduled to cancel on ' + new Date(b.current_period_end * 1000).toLocaleDateString() + '.';
+      } else if (b.current_period_end) {
+        noteEl.textContent = 'Current billing period ends ' + new Date(b.current_period_end * 1000).toLocaleDateString() + '.';
+      } else {
+        noteEl.textContent = 'Self-host Apache-2.0 free forever, or upgrade this workspace to Managed Cloud.';
+      }
+
+      const grid = document.getElementById('bill-plans-grid');
+      const paidPlans = (data.plans || []).filter(p => p.id === 'cloud_pro' || p.id === 'cloud_team');
+      grid.innerHTML = paidPlans.map(p => {
+        const isCurrent = b.plan_tier === p.id;
+        const feats = (p.features || []).map(f => `<li style="margin:4px 0;">${esc(f)}</li>`).join('');
+        let actionHtml = '';
+        if (isCurrent) {
+          actionHtml = '<span class="badge ok">Current Plan</span>';
+        } else if (p.checkout_ready) {
+          actionHtml = `<button class="btn btn-primary" onclick="startCheckout('${esc(p.id)}')">Upgrade to ${esc(p.name)}</button>`;
+        } else {
+          actionHtml = '<span class="badge warn">Stripe key not configured</span>';
+        }
+        return `<div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+            <div>
+              <h2 style="margin:0;">${esc(p.name)}</h2>
+              <div style="font-size:22px;font-weight:800;margin:6px 0;">$${esc(p.price_monthly_usd)} <span style="font-size:13px;font-weight:500;color:var(--muted);">USD / mo</span></div>
+            </div>
+            ${p.highlighted ? '<span class="badge warn">Popular</span>' : ''}
+          </div>
+          <p style="font-size:13px;color:var(--muted);margin:6px 0 10px;">${esc(p.summary)}</p>
+          <ul style="padding-left:18px;margin:0 0 14px;font-size:13px;color:var(--text);">${feats}</ul>
+          ${actionHtml}
+        </div>`;
+      }).join('');
+    } catch (e) {
+      document.getElementById('bill-note').textContent = 'Billing load error: ' + e.message;
+    }
+  }
+
+  async function startCheckout(planTier) {
+    try {
+      const res = await api('/api/v1/billing/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ plan_tier: planTier })
+      });
+      if (res.url) {
+        window.location.href = res.url;
+      } else {
+        throw new Error('Stripe did not return a checkout URL.');
+      }
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function openBillingPortal() {
+    try {
+      const res = await api('/api/v1/billing/portal', { method: 'POST' });
+      if (res.url) {
+        window.location.href = res.url;
+      } else {
+        throw new Error('Stripe did not return a billing portal URL.');
+      }
     } catch (e) { notify(e.message, true); }
   }
 

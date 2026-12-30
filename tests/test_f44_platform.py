@@ -977,6 +977,271 @@ class TestF44PlatformV3(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[REDACTED_AWS_KEY]", lines[2]["result"]["content"][0]["text"])
         self.assertNotIn(_SYNTH_AWS_KEY, lines[2]["result"]["content"][0]["text"])
 
+    async def test_13_stripe_billing_checkout_portal_webhooks_and_idempotency(self) -> None:
+        import unittest.mock
+        from urllib.parse import parse_qs
+
+        synth_sk = "_".join(["sk", "test", "f44mock1234567890abcdef"])
+        synth_whsec = "_".join(["whsec", "mocksecret1234567890"])
+        pro_price = "price_test_pro_2900"
+        team_price = "price_test_team_9900"
+        stripe_calls: list[dict] = []
+
+        def _make_stripe_sig(secret: str, ts: int, raw: bytes) -> str:
+            digest = hmac.new(
+                secret.encode("utf-8"),
+                f"{ts}.".encode("utf-8") + raw,
+                hashlib.sha256,
+            ).hexdigest()
+            return f"t={ts},v1={digest}"
+
+        def _mock_stripe(req: httpx.Request) -> httpx.Response:
+            form = {k: v[0] for k, v in parse_qs(req.content.decode("utf-8")).items()}
+            stripe_calls.append({"url": str(req.url), "auth": req.headers.get("authorization"), "form": form})
+            if req.url.path == "/v1/customers":
+                return httpx.Response(200, json={"id": "cus_mock_001"})
+            if req.url.path == "/v1/checkout/sessions":
+                return httpx.Response(
+                    200,
+                    json={"id": "cs_test_mock_001", "url": "https://checkout.stripe.com/c/pay/cs_test_mock_001"},
+                )
+            if req.url.path == "/v1/billing_portal/sessions":
+                return httpx.Response(
+                    200,
+                    json={"id": "bps_mock_001", "url": "https://billing.stripe.com/p/session/bps_mock_001"},
+                )
+            return httpx.Response(404, json={"error": {"message": "Unknown mock path"}})
+
+        bill_db = Path(self._tmp.name) / "f44_billing.sqlite3"
+        bill_app = create_app(
+            database_url=f"sqlite:///{bill_db}",
+            master_key="billing-test-master-key-32-bytes-minimum-2026",
+            enable_rate_limits=False,
+            stripe_transport=httpx.MockTransport(_mock_stripe),
+        )
+        b_client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=bill_app), base_url="https://agenticaiproxy.com"
+        )
+        try:
+            # 1. Unauthenticated status rejected
+            self.assertEqual((await b_client.get("/api/v1/billing/status")).status_code, 401)
+
+            su = await b_client.post(
+                "/api/v1/auth/signup",
+                json={
+                    "workspace_name": "Billing Co",
+                    "workspace_slug": "billing-co",
+                    "display_name": "Owner",
+                    "email": "owner@billing.example",
+                    "password": "VeryStrongPassword!2026",
+                },
+            )
+            self.assertEqual(su.status_code, 200)
+            h_owner = {"Authorization": f"Bearer {su.json()['session_token']}"}
+            tenant_id = su.json()["session"]["tenant_id"]
+
+            # Add viewer to verify RBAC
+            await b_client.post(
+                "/api/v1/members",
+                headers=h_owner,
+                json={
+                    "email": "viewer@billing.example",
+                    "display_name": "Viewer",
+                    "password": "VeryStrongPassword!2026",
+                    "role": "viewer",
+                },
+            )
+            vl = await b_client.post(
+                "/api/v1/auth/login",
+                json={"email": "viewer@billing.example", "password": "VeryStrongPassword!2026"},
+            )
+            h_viewer = {"Authorization": f"Bearer {vl.json()['session_token']}"}
+
+            # 2. Unconfigured env fails closed (503)
+            with unittest.mock.patch.dict(
+                "os.environ",
+                {
+                    "STRIPE_SECRET_KEY": "",
+                    "STRIPE_WEBHOOK_SECRET": "",
+                    "STRIPE_PRICE_PRO_MONTHLY": "",
+                    "STRIPE_PRICE_TEAM_MONTHLY": "",
+                },
+            ):
+                st0 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()
+                self.assertEqual(st0["stripe_mode"], "unconfigured")
+                self.assertEqual(
+                    (await b_client.post("/api/v1/billing/checkout", headers=h_owner, json={"plan_tier": "cloud_pro"})).status_code,
+                    503,
+                )
+                self.assertEqual(
+                    (await b_client.post("/webhooks/stripe", content=b"{}")).status_code,
+                    503,
+                )
+
+            # 3. Configured test mode
+            env_cfg = {
+                "STRIPE_SECRET_KEY": synth_sk,
+                "STRIPE_WEBHOOK_SECRET": synth_whsec,
+                "STRIPE_PRICE_PRO_MONTHLY": pro_price,
+                "STRIPE_PRICE_TEAM_MONTHLY": team_price,
+            }
+            with unittest.mock.patch.dict("os.environ", env_cfg):
+                health = (await b_client.get("/api/v1/health")).json()
+                self.assertEqual(health["stripe_mode"], "test")
+
+                st1 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()
+                self.assertEqual(st1["stripe_mode"], "test")
+                self.assertTrue(st1["checkout_configured"])
+                self.assertTrue(st1["webhook_configured"])
+
+                # Viewer cannot start checkout or open portal
+                self.assertEqual(
+                    (await b_client.post("/api/v1/billing/checkout", headers=h_viewer, json={"plan_tier": "cloud_pro"})).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    (await b_client.post("/api/v1/billing/portal", headers=h_viewer)).status_code,
+                    403,
+                )
+
+                # Owner checkout creates customer + session
+                co1 = await b_client.post(
+                    "/api/v1/billing/checkout",
+                    headers=h_owner,
+                    json={"plan_tier": "cloud_pro"},
+                )
+                self.assertEqual(co1.status_code, 200, co1.text)
+                self.assertEqual(co1.json()["session_id"], "cs_test_mock_001")
+                self.assertEqual(co1.json()["stripe_mode"], "test")
+
+                # Second checkout reuses existing Stripe customer ID
+                co2 = await b_client.post(
+                    "/api/v1/billing/checkout",
+                    headers=h_owner,
+                    json={"plan_tier": "cloud_team"},
+                )
+                self.assertEqual(co2.status_code, 200)
+                self.assertEqual(
+                    sum(1 for c in stripe_calls if c["url"].endswith("/v1/customers")),
+                    1,
+                )
+
+                # Portal session works
+                portal = await b_client.post("/api/v1/billing/portal", headers=h_owner)
+                self.assertEqual(portal.status_code, 200)
+                self.assertIn("billing.stripe.com", portal.json()["url"])
+
+                # Webhook signature checks
+                now_ts = int(time.time())
+                ev_checkout = json.dumps({
+                    "id": "evt_checkout_1",
+                    "type": "checkout.session.completed",
+                    "data": {
+                        "object": {
+                            "customer": "cus_mock_001",
+                            "subscription": "sub_mock_001",
+                            "client_reference_id": tenant_id,
+                            "metadata": {"tenant_id": tenant_id, "plan_tier": "cloud_pro"},
+                        }
+                    },
+                }).encode("utf-8")
+                bad = await b_client.post(
+                    "/webhooks/stripe",
+                    content=ev_checkout,
+                    headers={"Stripe-Signature": f"t={now_ts},v1=deadbeef"},
+                )
+                self.assertEqual(bad.status_code, 400)
+
+                expired = await b_client.post(
+                    "/webhooks/stripe",
+                    content=ev_checkout,
+                    headers={"Stripe-Signature": _make_stripe_sig(synth_whsec, now_ts - 600, ev_checkout)},
+                )
+                self.assertEqual(expired.status_code, 400)
+
+                ok1 = await b_client.post(
+                    "/webhooks/stripe",
+                    content=ev_checkout,
+                    headers={"Stripe-Signature": _make_stripe_sig(synth_whsec, now_ts, ev_checkout)},
+                )
+                self.assertEqual(ok1.status_code, 200)
+                self.assertFalse(ok1.json()["duplicate"])
+
+                # Idempotency: exact replay returns duplicate=True
+                dup = await b_client.post(
+                    "/webhooks/stripe",
+                    content=ev_checkout,
+                    headers={"Stripe-Signature": _make_stripe_sig(synth_whsec, now_ts, ev_checkout)},
+                )
+                self.assertEqual(dup.status_code, 200)
+                self.assertTrue(dup.json()["duplicate"])
+
+                st2 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()["billing"]
+                self.assertEqual(st2["plan_tier"], "cloud_pro")
+                self.assertEqual(st2["subscription_status"], "active")
+
+                # Upgrade via customer.subscription.updated -> cloud_team
+                ev_up = json.dumps({
+                    "id": "evt_sub_up_1",
+                    "type": "customer.subscription.updated",
+                    "data": {
+                        "object": {
+                            "id": "sub_mock_001",
+                            "customer": "cus_mock_001",
+                            "status": "active",
+                            "current_period_end": now_ts + 86400 * 30,
+                            "cancel_at_period_end": False,
+                            "items": {"data": [{"price": {"id": team_price}}]},
+                        }
+                    },
+                }).encode("utf-8")
+                self.assertEqual(
+                    (await b_client.post("/webhooks/stripe", content=ev_up, headers={"Stripe-Signature": _make_stripe_sig(synth_whsec, now_ts, ev_up)})).status_code,
+                    200,
+                )
+                st3 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()["billing"]
+                self.assertEqual(st3["plan_tier"], "cloud_team")
+
+                # invoice.payment_failed -> past_due
+                ev_fail = json.dumps({
+                    "id": "evt_inv_fail_1",
+                    "type": "invoice.payment_failed",
+                    "data": {"object": {"customer": "cus_mock_001", "subscription": "sub_mock_001"}},
+                }).encode("utf-8")
+                self.assertEqual(
+                    (await b_client.post("/webhooks/stripe", content=ev_fail, headers={"Stripe-Signature": _make_stripe_sig(synth_whsec, now_ts, ev_fail)})).status_code,
+                    200,
+                )
+                st4 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()["billing"]
+                self.assertEqual(st4["subscription_status"], "past_due")
+
+                # customer.subscription.deleted -> downgrade to cloud_free
+                ev_del = json.dumps({
+                    "id": "evt_sub_del_1",
+                    "type": "customer.subscription.deleted",
+                    "data": {"object": {"id": "sub_mock_001", "customer": "cus_mock_001", "status": "canceled"}},
+                }).encode("utf-8")
+                self.assertEqual(
+                    (await b_client.post("/webhooks/stripe", content=ev_del, headers={"Stripe-Signature": _make_stripe_sig(synth_whsec, now_ts, ev_del)})).status_code,
+                    200,
+                )
+                st5 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()["billing"]
+                self.assertEqual(st5["plan_tier"], "cloud_free")
+                self.assertEqual(st5["subscription_status"], "canceled")
+
+                # Audit chain stayed valid across billing events
+                av = (await b_client.get("/api/v1/audit/verify", headers=h_owner)).json()
+                self.assertTrue(av["valid"])
+                self.assertGreaterEqual(av["checked_entries"], 4)
+
+            # 4. Hero headline check on `/`
+            landing = (await b_client.get("/")).text
+            self.assertIn("Trust AI agents.", landing)
+            self.assertIn("Scan. Pause. Approve.", landing)
+            self.assertIn("One drop-in MCP URL", landing)
+        finally:
+            await b_client.aclose()
+
 
 if __name__ == "__main__":
     unittest.main()

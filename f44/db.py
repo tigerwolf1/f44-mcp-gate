@@ -304,6 +304,28 @@ def _schema_ddl_statements(dialect: str) -> List[str]:
         "CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_budget_ledger_lookup ON budget_ledger(tenant_id, proxy_token_id, arg_path, created_at_ts)",
+        f"""
+        CREATE TABLE IF NOT EXISTS tenant_billing (
+            tenant_id TEXT PRIMARY KEY,
+            stripe_customer_id TEXT NOT NULL DEFAULT '',
+            stripe_subscription_id TEXT NOT NULL DEFAULT '',
+            stripe_price_id TEXT NOT NULL DEFAULT '',
+            subscription_status TEXT NOT NULL DEFAULT 'none',
+            current_period_end {dbl},
+            cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+            event_id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            tenant_id TEXT NOT NULL DEFAULT '',
+            processed_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_tenant_billing_customer ON tenant_billing(stripe_customer_id)",
     ]
 
 
@@ -438,7 +460,7 @@ class Database:
                             "ALTER TABLE upstream_servers ADD COLUMN IF NOT EXISTS taint_tracking_enabled INTEGER NOT NULL DEFAULT 1",
                         )
 
-                    for ver in (1, 2):
+                    for ver in (1, 2, 3):
                         existing = self._fetchone(
                             conn, "SELECT version FROM schema_migrations WHERE version = ?", (ver,)
                         )
@@ -1986,3 +2008,217 @@ class Database:
             "failed_seq": None,
             "failure_reason": None,
         }
+
+    # ========================================================================
+    # Stripe Billing & Webhook Idempotency
+    # ========================================================================
+
+    def get_tenant_billing(self, tenant_id: str) -> Dict[str, Any]:
+        with self._conn() as conn:
+            row = self._fetchone(
+                conn,
+                """
+                SELECT t.id AS tenant_id, t.slug AS tenant_slug, t.plan_tier,
+                       b.stripe_customer_id, b.stripe_subscription_id, b.stripe_price_id,
+                       b.subscription_status, b.current_period_end, b.cancel_at_period_end,
+                       b.updated_at
+                FROM tenants t
+                LEFT JOIN tenant_billing b ON b.tenant_id = t.id
+                WHERE t.id = ?
+                """,
+                (tenant_id,),
+            )
+        if row is None:
+            return {
+                "tenant_id": tenant_id,
+                "plan_tier": "cloud_free",
+                "stripe_customer_id": "",
+                "stripe_subscription_id": "",
+                "stripe_price_id": "",
+                "subscription_status": "none",
+                "current_period_end": None,
+                "cancel_at_period_end": False,
+                "updated_at": None,
+            }
+        return {
+            "tenant_id": str(row["tenant_id"]),
+            "tenant_slug": str(row["tenant_slug"]),
+            "plan_tier": str(row["plan_tier"] or "cloud_free"),
+            "stripe_customer_id": str(row.get("stripe_customer_id") or ""),
+            "stripe_subscription_id": str(row.get("stripe_subscription_id") or ""),
+            "stripe_price_id": str(row.get("stripe_price_id") or ""),
+            "subscription_status": str(row.get("subscription_status") or "none"),
+            "current_period_end": row.get("current_period_end"),
+            "cancel_at_period_end": bool(row.get("cancel_at_period_end") or 0),
+            "updated_at": row.get("updated_at"),
+        }
+
+    def get_tenant_id_by_stripe_customer(self, stripe_customer_id: str) -> Optional[str]:
+        cid = (stripe_customer_id or "").strip()
+        if not cid:
+            return None
+        with self._conn() as conn:
+            row = self._fetchone(
+                conn,
+                "SELECT tenant_id FROM tenant_billing WHERE stripe_customer_id = ? LIMIT 1",
+                (cid,),
+            )
+        return str(row["tenant_id"]) if row is not None else None
+
+    def upsert_tenant_billing(
+        self,
+        tenant_id: str,
+        *,
+        stripe_customer_id: Optional[str] = None,
+        stripe_subscription_id: Optional[str] = None,
+        stripe_price_id: Optional[str] = None,
+        subscription_status: Optional[str] = None,
+        current_period_end: Optional[float] = None,
+        cancel_at_period_end: Optional[bool] = None,
+        plan_tier: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        now_iso = utc_now_iso()
+        with self._write_guard():
+            with self._conn() as conn:
+                if self.backend_name == "sqlite":
+                    conn.execute("BEGIN IMMEDIATE;")
+                try:
+                    existing = self._fetchone(
+                        conn,
+                        "SELECT * FROM tenant_billing WHERE tenant_id = ?",
+                        (tenant_id,),
+                    )
+                    if existing is None:
+                        self._exec(
+                            conn,
+                            """
+                            INSERT INTO tenant_billing (
+                                tenant_id, stripe_customer_id, stripe_subscription_id,
+                                stripe_price_id, subscription_status, current_period_end,
+                                cancel_at_period_end, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                tenant_id,
+                                stripe_customer_id if stripe_customer_id is not None else "",
+                                stripe_subscription_id if stripe_subscription_id is not None else "",
+                                stripe_price_id if stripe_price_id is not None else "",
+                                subscription_status if subscription_status is not None else "none",
+                                current_period_end,
+                                1 if cancel_at_period_end else 0,
+                                now_iso,
+                            ),
+                        )
+                    else:
+                        new_cust = (
+                            stripe_customer_id
+                            if stripe_customer_id is not None
+                            else str(existing["stripe_customer_id"])
+                        )
+                        new_sub = (
+                            stripe_subscription_id
+                            if stripe_subscription_id is not None
+                            else str(existing["stripe_subscription_id"])
+                        )
+                        new_price = (
+                            stripe_price_id
+                            if stripe_price_id is not None
+                            else str(existing["stripe_price_id"])
+                        )
+                        new_status = (
+                            subscription_status
+                            if subscription_status is not None
+                            else str(existing["subscription_status"])
+                        )
+                        new_cpe = (
+                            current_period_end
+                            if current_period_end is not None
+                            else existing["current_period_end"]
+                        )
+                        new_cap = (
+                            (1 if cancel_at_period_end else 0)
+                            if cancel_at_period_end is not None
+                            else int(existing["cancel_at_period_end"] or 0)
+                        )
+                        self._exec(
+                            conn,
+                            """
+                            UPDATE tenant_billing
+                            SET stripe_customer_id = ?,
+                                stripe_subscription_id = ?,
+                                stripe_price_id = ?,
+                                subscription_status = ?,
+                                current_period_end = ?,
+                                cancel_at_period_end = ?,
+                                updated_at = ?
+                            WHERE tenant_id = ?
+                            """,
+                            (
+                                new_cust,
+                                new_sub,
+                                new_price,
+                                new_status,
+                                new_cpe,
+                                new_cap,
+                                now_iso,
+                                tenant_id,
+                            ),
+                        )
+                    if plan_tier is not None:
+                        self._exec(
+                            conn,
+                            "UPDATE tenants SET plan_tier = ? WHERE id = ?",
+                            (plan_tier, tenant_id),
+                        )
+                    if self.backend_name == "sqlite":
+                        conn.execute("COMMIT;")
+                except Exception:
+                    if self.backend_name == "sqlite":
+                        conn.execute("ROLLBACK;")
+                    raise
+        return self.get_tenant_billing(tenant_id)
+
+    def record_stripe_webhook_event(
+        self,
+        event_id: str,
+        event_type: str,
+        tenant_id: str = "",
+    ) -> bool:
+        """
+        Records a Stripe webhook event ID atomically.
+        Returns True on first processing, False if the event ID was already recorded.
+        """
+        eid = (event_id or "").strip()
+        if not eid:
+            return False
+        now_iso = utc_now_iso()
+        with self._write_guard():
+            with self._conn() as conn:
+                if self.backend_name == "sqlite":
+                    conn.execute("BEGIN IMMEDIATE;")
+                try:
+                    self._exec(
+                        conn,
+                        """
+                        INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, processed_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (eid, event_type, tenant_id, now_iso),
+                    )
+                    if self.backend_name == "sqlite":
+                        conn.execute("COMMIT;")
+                    return True
+                except sqlite3.IntegrityError:
+                    if self.backend_name == "sqlite":
+                        conn.execute("ROLLBACK;")
+                    return False
+                except Exception as exc:
+                    if self.backend_name == "sqlite":
+                        conn.execute("ROLLBACK;")
+                    sqlstate = getattr(exc, "sqlstate", None)
+                    if self.backend_name == "postgresql" and (
+                        sqlstate == "23505"
+                        or exc.__class__.__name__ == "UniqueViolation"
+                    ):
+                        return False
+                    raise
