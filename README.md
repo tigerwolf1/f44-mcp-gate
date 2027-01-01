@@ -73,6 +73,7 @@ See the copy-paste tabs on `/` or inside `/app` → **MCP Servers** (`client_con
 ## Running behind a proxy or load balancer
 
 - Set `F44_PUBLIC_BASE_URL` to your public origin. Links in Slack messages, webhooks and client configs use it.
+- Password reset needs `F44_PUBLIC_BASE_URL` and an SMTP account (`F44_SMTP_HOST`, `F44_SMTP_PORT`, `F44_SMTP_USER`, `F44_SMTP_PASSWORD`, `F44_MAIL_FROM`). Until they are set, "Forgot password?" says reset is unavailable.
 - Approval holds can be longer than a proxy's idle timeout. After 5 seconds F-44 switches the reply to an event stream and sends a keep-alive every 15 seconds, so the proxy must not buffer `text/event-stream`.
 - If the agent disconnects while waiting, the approval is cancelled and cannot be approved later.
 

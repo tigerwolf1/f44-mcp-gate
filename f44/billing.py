@@ -10,12 +10,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import hmac
+import logging
 import os
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 import httpx
 
+
+logger = logging.getLogger(__name__)
 
 STRIPE_API_BASE = "https://api.stripe.com/v1"
 
@@ -23,10 +27,20 @@ STRIPE_API_BASE = "https://api.stripe.com/v1"
 class StripeApiError(RuntimeError):
     """Raised when the Stripe REST API returns a non-2xx response or network error."""
 
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, code: str = "", param: str = ""):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+        self.code = code
+        self.param = param
+
+    @property
+    def customer_missing(self) -> bool:
+        """
+        The saved customer does not exist for the current key. Happens after switching from a test key
+        to a live key, or to another Stripe account.
+        """
+        return self.code == "resource_missing" and self.param == "customer"
 
 
 @dataclass(frozen=True)
@@ -159,18 +173,19 @@ class StripeClient:
         self._timeout = timeout_seconds
 
     async def _post(self, path: str, form_data: Dict[str, str]) -> Dict[str, Any]:
+        return await self._request("POST", path, form_data)
+
+    async def _request(self, method: str, path: str, form_data: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         if not self.cfg.secret_key:
             raise StripeApiError(503, "STRIPE_NOT_CONFIGURED: STRIPE_SECRET_KEY is not set.")
-        headers = {
-            "Authorization": f"Bearer {self.cfg.secret_key}",
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
+        headers = {"Authorization": f"Bearer {self.cfg.secret_key}"}
         try:
             async with httpx.AsyncClient(
                 transport=self._transport,
                 timeout=self._timeout,
             ) as client:
-                resp = await client.post(
+                resp = await client.request(
+                    method,
                     f"{STRIPE_API_BASE}{path}",
                     headers=headers,
                     data=form_data,
@@ -184,14 +199,30 @@ class StripeClient:
             payload = {}
 
         if resp.status_code >= 400:
-            err_msg = ""
-            if isinstance(payload.get("error"), dict):
-                err_msg = str(payload["error"].get("message") or "")
+            err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
             raise StripeApiError(
                 resp.status_code,
-                f"STRIPE_API_ERROR ({resp.status_code}): {err_msg or resp.text[:240]}",
+                f"STRIPE_API_ERROR ({resp.status_code}): {err.get('message') or resp.text[:240]}",
+                code=str(err.get("code") or ""),
+                param=str(err.get("param") or ""),
             )
         return payload
+
+    async def subscription_is_running(self, subscription_id: str, saved_status: str) -> bool:
+        """
+        Asks Stripe whether a saved subscription still bills the customer. A restricted key without
+        "Subscriptions: Read" cannot ask, so the status last reported by Stripe's webhook is used.
+        """
+        try:
+            sub = await self._request("GET", f"/subscriptions/{quote(subscription_id, safe='')}")
+        except StripeApiError as exc:
+            if exc.status_code == 404:
+                return False
+            if exc.status_code != 403:
+                raise
+            logger.warning("Stripe key cannot read subscriptions; using the saved status '%s'. %s", saved_status, exc.message)
+            return saved_status not in ("", "none", "canceled", "incomplete_expired")
+        return str(sub.get("status") or "") not in ("canceled", "incomplete_expired")
 
     async def ensure_customer(
         self,

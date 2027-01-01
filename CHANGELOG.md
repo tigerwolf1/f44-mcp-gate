@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.3.0
+
+- Password reset by email. Links work once, for 30 minutes, and at most 3 are sent per account per hour. Setting a new password ends all of that user's sessions. Proxy tokens keep working.
+- Billing: "Choose Pro" and "Choose Team" open the Billing tab after sign-in. Before, people signed in and landed on another tab.
+- Billing: a workspace whose Stripe customer was made with a test key or another account can subscribe again.
+- Billing: a workspace that already pays can no longer start a second subscription by mistake. Plan changes go through Manage Subscription.
+- Billing: errors stay on the Billing tab instead of disappearing after 6 seconds, and the page waits for Stripe to confirm a payment.
+- New settings: `F44_SMTP_HOST`, `F44_SMTP_PORT`, `F44_SMTP_USER`, `F44_SMTP_PASSWORD`, `F44_MAIL_FROM`.
+
 ## 3.2.2
 
 - The Terms, Privacy Policy and homepage footer name the operator, Verify Agentic AI Pty Ltd (ACN 697 488 556).

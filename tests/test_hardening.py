@@ -30,6 +30,7 @@ import httpx
 import uvicorn
 
 from f44.app import create_app
+from f44.mailer import Mailer
 
 ROOT = Path(__file__).resolve().parent.parent
 PW = "a-long-test-password"
@@ -398,6 +399,63 @@ class AccountsAndBilling(Base):
         self.assertEqual(codes, [200] * 9 + [402])
         self.assertEqual((await add(99)).status_code, 200)
 
+    async def test_checkout_recovers_from_a_test_mode_customer_and_never_bills_twice(self) -> None:
+        live = {"customers": set(), "subs": {}, "checkouts": []}
+
+        def stripe(req: httpx.Request) -> httpx.Response:
+            path, form = req.url.path, dict(httpx.QueryParams(req.content.decode()))
+            missing = lambda p: httpx.Response(400 if req.method == "POST" else 404, json={
+                "error": {"code": "resource_missing", "param": p, "message": f"No such {p}"}})
+            if path == "/v1/customers":
+                live["customers"].add("cus_live")
+                return httpx.Response(200, json={"id": "cus_live"})
+            if path.startswith("/v1/subscriptions/"):
+                if live.get("restricted"):
+                    return httpx.Response(403, json={"error": {"message": "The provided key does not have the required permissions"}})
+                sub = live["subs"].get(path.rsplit("/", 1)[1])
+                return httpx.Response(200, json={"status": sub}) if sub else missing("id")
+            if form["customer"] not in live["customers"]:
+                return missing("customer")
+            if path == "/v1/checkout/sessions":
+                if form["line_items[0][price]"] != "price_pro":
+                    return missing("line_items[0][price]")
+                live["checkouts"].append(form["customer"])
+            return httpx.Response(200, json={"id": "x", "url": "https://checkout.stripe.com/x"})
+
+        app = create_app(database_url=f"sqlite:///{self._tmp.name}/bill.sqlite3", master_key="k" * 32,
+                         enable_rate_limits=False, stripe_transport=httpx.MockTransport(stripe))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://f44.test") as c:
+            ses = (await c.post("/api/v1/auth/signup", json={
+                "workspace_name": "Bill Co", "display_name": "O", "email": "o@bill.test", "password": PW})).json()["session"]
+            tenant = str(ses["tenant_id"])
+            buy = lambda tier="cloud_pro": c.post("/api/v1/billing/checkout", json={"plan_tier": tier})
+            env = {"STRIPE_SECRET_KEY": "sk_live_x", "STRIPE_PRICE_PRO_MONTHLY": "price_pro", "STRIPE_PRICE_TEAM_MONTHLY": "price_gone"}
+            with mock.patch.dict(os.environ, env):
+                app.state.db.upsert_tenant_billing(tenant, stripe_customer_id="cus_test", stripe_subscription_id="sub_test",
+                                                   subscription_status="active", plan_tier="cloud_pro")
+                r = await c.post("/api/v1/billing/portal")
+                self.assertEqual((r.status_code, r.json()["detail"][:23]), (409, "STRIPE_CUSTOMER_MISSING"))
+                self.assertEqual((await buy()).status_code, 200)
+                self.assertEqual(live["checkouts"], ["cus_live"])
+                # Opening checkout is not paying: nothing is active until Stripe's webhook says so.
+                saved = app.state.db.get_tenant_billing(tenant)
+                self.assertEqual((saved["subscription_status"], saved["plan_tier"]), ("none", "cloud_free"))
+                self.assertEqual((await c.post("/api/v1/billing/portal")).status_code, 200)
+
+                for status, code in (("active", 409), ("past_due", 409), ("canceled", 200)):
+                    live["subs"]["sub_live"] = status
+                    app.state.db.upsert_tenant_billing(tenant, stripe_subscription_id="sub_live")
+                    with self.subTest(status):
+                        self.assertEqual((await buy()).status_code, code)
+                live["restricted"] = True
+                for status, code in (("active", 409), ("canceled", 200)):
+                    app.state.db.upsert_tenant_billing(tenant, subscription_status=status)
+                    with self.subTest("restricted key", status=status):
+                        self.assertEqual((await buy()).status_code, code)
+                r = await buy("cloud_team")  # a wrong price is reported, not hidden or retried
+                self.assertEqual(r.status_code, 400)
+                self.assertIn("No such line_items[0][price]", r.json()["detail"])
+
     async def test_audit_export_is_complete(self) -> None:
         ws = await self.workspace()
         tenant = (await self.c.get("/api/v1/auth/me", headers=ws["h"])).json()["tenant_id"]
@@ -407,6 +465,130 @@ class AccountsAndBilling(Base):
         self.assertEqual([e["seq"] for e in out["entries"]], list(range(1, 521)))
         self.assertTrue(out["verification"]["valid"])
         self.assertIn(",'=1+1,", (await self.c.get("/api/v1/audit/export?format=csv", headers=ws["h"])).text)
+
+
+MAIL_ENV = {
+    "F44_SMTP_HOST": "smtp.test", "F44_SMTP_USER": "u", "F44_SMTP_PASSWORD": "p",
+    "F44_MAIL_FROM": "F-44 <noreply@gate.test>", "F44_PUBLIC_BASE_URL": "https://gate.test",
+}
+
+
+class PasswordReset(Base):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        env = mock.patch.dict(os.environ, MAIL_ENV)
+        env.start()
+        self.addCleanup(env.stop)
+        self.sent: list = []
+        send = mock.patch.object(Mailer, "send", lambda _self, to, subject, text: self.sent.append((to, subject, text)))
+        send.start()
+        self.addCleanup(send.stop)
+        self.ws = await self.workspace()
+        self.email = f"o@{self.ws['slug']}.test"
+
+    async def forgot(self, email: str, **headers) -> httpx.Response:
+        return await self.c.post("/api/v1/auth/password/forgot", json={"email": email}, headers=headers)
+
+    async def reset(self, token: str, password: str = "a-brand-new-password") -> httpx.Response:
+        return await self.c.post("/api/v1/auth/password/reset", json={"token": token, "password": password})
+
+    async def login(self, password: str) -> int:
+        r = await self.c.post("/api/v1/auth/login", json={"email": self.email, "password": password})
+        self.c.cookies.clear()
+        return r.status_code
+
+    def token(self, n: int = -1) -> str:
+        return re.search(r"https://gate\.test/reset#token=(\S+)", self.sent[n][2]).group(1)
+
+    async def test_a_locked_out_user_gets_back_in(self) -> None:
+        self.assertEqual((await self.forgot(self.email.upper())).status_code, 200)
+        self.assertEqual(self.sent[0][0], self.email)
+        token = self.token()
+        self.assertEqual((await self.reset(token)).status_code, 200)
+        self.assertEqual((await self.login(PW), await self.login("a-brand-new-password")), (401, 200))
+        # Old sessions end, the proxy token keeps working, the owner is told, and it is on the audit chain.
+        self.assertEqual((await self.c.get("/api/v1/auth/me", headers=self.ws["h"])).status_code, 401)
+        self.assertIn("result", await self.call(self.ws, "ok_tool"))
+        self.assertIn("was changed", self.sent[-1][1])
+        db = self.app.state.db
+        tenant = str(db.get_tenant_by_slug(self.ws["slug"])["id"])
+        self.assertIn("auth/password_reset", [r["mcp_method"] for r in db.list_audit_logs(tenant)])
+        self.assertTrue(db.verify_tenant_audit_chain(self.app.state.vault, tenant)["valid"])
+
+    async def test_a_link_works_once_and_cancels_the_others(self) -> None:
+        await self.forgot(self.email)
+        await self.forgot(self.email)
+        first, second = self.token(0), self.token(1)
+        results = await asyncio.gather(*(self.reset(second, f"password-number-{i}") for i in range(5)))
+        self.assertEqual(sorted(r.status_code for r in results), [200, 400, 400, 400, 400])
+        self.assertEqual((await self.reset(first)).status_code, 400)
+
+    async def test_bad_links_change_nothing(self) -> None:
+        await self.forgot(self.email)
+        token = self.token()
+        self.assertEqual((await self.reset(token, "short")).status_code, 422)
+        self.assertEqual((await self.reset(token + "x")).status_code, 400)
+        now = time.time()
+        with mock.patch("f44.db.time.time", return_value=now + 1801):
+            self.assertEqual((await self.reset(token)).status_code, 400)
+        self.assertEqual(await self.login(PW), 200)
+        self.assertEqual((await self.reset(token)).status_code, 200)
+
+    async def test_strangers_learn_nothing_and_get_no_mail(self) -> None:
+        known, unknown = await self.forgot(self.email), await self.forgot("nobody@nowhere.test")
+        self.assertEqual((known.status_code, known.json()), (unknown.status_code, unknown.json()))
+        self.assertEqual([m[0] for m in self.sent], [self.email])
+
+    async def test_the_link_ignores_the_host_header(self) -> None:
+        await self.forgot(self.email, Host="evil.test")
+        self.assertNotIn("evil.test", self.sent[0][2])
+
+    async def test_an_inbox_cannot_be_flooded(self) -> None:
+        for _ in range(6):
+            self.assertEqual((await self.forgot(self.email)).status_code, 200)
+        self.assertEqual(len(self.sent), 3)
+
+    async def test_only_a_hash_of_the_link_is_stored(self) -> None:
+        await self.forgot(self.email)
+        db = self.app.state.db
+        with db._conn() as conn:
+            rows = db._fetchall(conn, "SELECT * FROM password_resets")
+        self.assertIn(hashlib.sha256(self.token().encode()).hexdigest(), [r["token_hash"] for r in rows])
+        self.assertNotIn(self.token(), str(rows))
+
+    async def test_it_says_so_when_email_is_not_set_up(self) -> None:
+        for missing in ("F44_SMTP_HOST", "F44_SMTP_PASSWORD", "F44_MAIL_FROM", "F44_PUBLIC_BASE_URL"):
+            with self.subTest(missing), mock.patch.dict(os.environ, {missing: ""}):
+                self.assertEqual((await self.forgot(self.email)).status_code, 503)
+        self.assertEqual(self.sent, [])
+
+    async def test_a_workspace_with_a_pending_link_can_be_deleted(self) -> None:
+        await self.forgot(self.email)
+        db = self.app.state.db
+        db.purge_tenant(str(db.get_tenant_by_slug(self.ws["slug"])["id"]))
+        self.assertEqual((await self.reset(self.token())).status_code, 400)
+
+
+class MailerSends(unittest.TestCase):
+    def test_nothing_is_sent_without_tls(self) -> None:
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+        got: list = []
+
+        def serve() -> None:
+            conn, _ = srv.accept()
+            with conn, conn.makefile("rb") as lines:
+                conn.sendall(b"220 hi\r\n")
+                for line in lines:
+                    got.append(line)
+                    conn.sendall(b"250 no-tls-here\r\n")
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        with self.assertRaises(Exception):
+            Mailer("127.0.0.1", srv.getsockname()[1], "u", "hunter2", "a@b.test").send("c@d.test", "s", "secret link")
+        t.join(5)
+        self.assertFalse([x for x in got if x.upper().startswith((b"AUTH", b"MAIL", b"DATA"))], got)
 
 
 class PagesAndHeaders(Base):

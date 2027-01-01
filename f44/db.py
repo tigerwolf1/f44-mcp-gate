@@ -121,6 +121,16 @@ def _schema_ddl_statements(dialect: str) -> List[str]:
             FOREIGN KEY (tenant_id) REFERENCES tenants(id)
         )
         """,
+        f"""
+        CREATE TABLE IF NOT EXISTS password_resets (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            requested_at {dbl} NOT NULL,
+            expires_at {dbl} NOT NULL,
+            used_at {dbl},
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        )
+        """,
         """
         CREATE TABLE IF NOT EXISTS upstream_servers (
             id TEXT PRIMARY KEY,
@@ -303,6 +313,7 @@ def _schema_ddl_statements(dialect: str) -> List[str]:
         "CREATE INDEX IF NOT EXISTS idx_audit_tenant_seq ON audit_log(tenant_id, seq)",
         "CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_budget_ledger_lookup ON budget_ledger(tenant_id, proxy_token_id, arg_path, created_at_ts)",
         f"""
         CREATE TABLE IF NOT EXISTS tenant_billing (
@@ -701,6 +712,67 @@ class Database:
                     (time.time(), token_hash),
                 )
 
+    def create_password_reset(
+        self, user_id: str, token_hash: str, *, ttl_seconds: int = 1800, max_per_hour: int = 3
+    ) -> bool:
+        """Saves a reset link's hash. Returns False when this user already asked `max_per_hour` times in the last hour."""
+        now = time.time()
+        with self._write_guard():
+            with self._conn() as conn:
+                self._exec(conn, "DELETE FROM password_resets WHERE requested_at < ?", (now - 86400,))
+                recent = self._fetchone(
+                    conn,
+                    "SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND requested_at > ?",
+                    (user_id, now - 3600),
+                )
+                if recent is not None and int(recent["n"]) >= max_per_hour:
+                    return False
+                self._exec(
+                    conn,
+                    "INSERT INTO password_resets (token_hash, user_id, requested_at, expires_at) VALUES (?, ?, ?, ?)",
+                    (token_hash, user_id, now, now + ttl_seconds),
+                )
+        return True
+
+    def use_password_reset(self, token_hash: str, new_password_hash: str) -> Optional[Dict[str, Any]]:
+        """
+        Uses a reset link once: sets the password, cancels the user's other links and ends all their
+        sessions. Returns the user, or None if the link is unknown, used or expired.
+        """
+        now = time.time()
+        with self._write_guard():
+            with self._conn() as conn:
+                if self.backend_name == "sqlite":
+                    conn.execute("BEGIN IMMEDIATE;")
+                try:
+                    claimed = self._exec(
+                        conn,
+                        "UPDATE password_resets SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+                        (now, token_hash, now),
+                    ).rowcount
+                    user = None
+                    if claimed == 1:
+                        user = self._fetchone(
+                            conn,
+                            """
+                            SELECT u.* FROM users u JOIN password_resets p ON p.user_id = u.id
+                            WHERE p.token_hash = ? AND u.is_active = 1
+                            """,
+                            (token_hash,),
+                        )
+                    if user is not None:
+                        uid = str(user["id"])
+                        self._exec(conn, "UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, uid))
+                        self._exec(conn, "UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (now, uid))
+                        self._exec(conn, "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, uid))
+                    if self.backend_name == "sqlite":
+                        conn.execute("COMMIT;")
+                    return user
+                except Exception:
+                    if self.backend_name == "sqlite":
+                        conn.execute("ROLLBACK;")
+                    raise
+
     def purge_tenant(self, tenant_id: str) -> None:
         """Deletes one workspace, every row that belongs to it, and users left with no workspace."""
         tables = (
@@ -721,6 +793,7 @@ class Database:
                         uid = str(m["user_id"])
                         if self._fetchone(conn, "SELECT 1 AS x FROM memberships WHERE user_id = ?", (uid,)) is None:
                             self._exec(conn, "DELETE FROM sessions WHERE user_id = ?", (uid,))
+                            self._exec(conn, "DELETE FROM password_resets WHERE user_id = ?", (uid,))
                             self._exec(conn, "DELETE FROM users WHERE id = ?", (uid,))
                     self._exec(conn, "DELETE FROM tenants WHERE id = ?", (tenant_id,))
                     if self.backend_name == "sqlite":

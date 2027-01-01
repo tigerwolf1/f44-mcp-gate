@@ -1,6 +1,6 @@
 # Privacy Policy: agenticaiproxy.com
 
-Version 2.1, January 2027
+Version 2.2, January 2027
 Operator: Verify Agentic AI Pty Ltd (ACN 697 488 556), Queensland, Australia ("we", "us")
 Contact: privacy@agenticaiproxy.com
 
@@ -8,6 +8,7 @@ This covers the hosted service. If you run F-44 yourself, your data stays on you
 
 ## What we store
 - Account: name, email address, role, and a scrypt hash of your password (not the password).
+- Password reset requests: a SHA-256 hash of the link and when it was requested and used.
 - Workspace settings: MCP server addresses, rules, budgets and team members.
 - Credentials you give us for your MCP servers and Slack: encrypted with AES-256-GCM.
 - Proxy tokens: a SHA-256 hash only. The token is shown once.
@@ -26,7 +27,7 @@ The content of tool responses. It is checked in memory and passed on.
 - The homepage demo runs on made-up data in a temporary workspace that is deleted within minutes.
 
 ## Who else handles data
-- Fly.io hosts the application. Cloudflare carries traffic to it. Stripe handles payments.
+- Fly.io hosts the application. Cloudflare carries traffic to it. Stripe handles payments. Resend delivers password reset emails.
 - Slack and any webhook you connect receive the approval requests you ask us to send there.
 
 These companies may handle data outside Australia. We do not sell personal information.

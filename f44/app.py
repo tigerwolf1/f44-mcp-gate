@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import csv
 import hmac
@@ -23,13 +24,14 @@ from datetime import datetime, timedelta, timezone
 import html as _html
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import Cookie, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Cookie, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 import httpx
 from pydantic import BaseModel, Field
@@ -54,6 +56,7 @@ from .crypto import (
 )
 from .db import Database
 from .demo_sandbox import DemoBusyError, DemoSandboxes
+from .mailer import Mailer
 from .mcp_proxy import McpReverseProxy, is_read_only_tool
 from .metrics import MetricsRegistry
 from .plans import get_plans, max_servers_for_plan
@@ -80,6 +83,9 @@ from .security import (
 from .slack import build_resolved_slack_blocks, verify_slack_signature
 from .tool_integrity import compute_tool_schema_hash
 from .ui_dashboard import DASHBOARD_HTML
+from .ui_reset import RESET_HTML
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -98,6 +104,15 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=10, max_length=128)
 
 
 class CreateMemberRequest(BaseModel):
@@ -469,9 +484,13 @@ def create_app(
     async def dashboard_page() -> HTMLResponse:
         return _html_page(DASHBOARD_HTML)
 
+    @app.get("/reset", response_class=HTMLResponse, include_in_schema=False)
+    async def reset_page() -> HTMLResponse:
+        return _html_page(RESET_HTML)
+
     @app.get("/robots.txt", include_in_schema=False)
     async def robots_txt(request: Request) -> Response:
-        body = f"User-agent: *\nDisallow: /api/\nDisallow: /app\nDisallow: /t/\n\nSitemap: {public_base_url(request)}/sitemap.xml\n"
+        body = f"User-agent: *\nDisallow: /api/\nDisallow: /app\nDisallow: /reset\nDisallow: /t/\n\nSitemap: {public_base_url(request)}/sitemap.xml\n"
         return Response(content=body, media_type="text/plain; charset=utf-8")
 
     @app.get("/sitemap.xml", include_in_schema=False)
@@ -697,17 +716,18 @@ def create_app(
         tenant_slug = str(ses["tenant_slug"])
         billing = db.get_tenant_billing(tenant_id)
         client = StripeClient(cfg, transport=stripe_transport)
-        try:
+        base_url = public_base_url(request)
+
+        async def _checkout(existing_customer_id: Optional[str]) -> Dict[str, Any]:
             customer_id = await client.ensure_customer(
                 tenant_id=tenant_id,
                 tenant_slug=tenant_slug,
                 email=str(ses["email"]),
-                existing_customer_id=billing.get("stripe_customer_id") or None,
+                existing_customer_id=existing_customer_id,
             )
             if customer_id != billing.get("stripe_customer_id"):
                 db.upsert_tenant_billing(tenant_id, stripe_customer_id=customer_id)
-            base_url = public_base_url(request)
-            session = await client.create_checkout_session(
+            return await client.create_checkout_session(
                 customer_id=customer_id,
                 price_id=price_id,
                 tenant_id=tenant_id,
@@ -715,6 +735,25 @@ def create_app(
                 success_url=f"{base_url}/app?billing=success",
                 cancel_url=f"{base_url}/app?billing=canceled",
             )
+
+        try:
+            # Checkout always starts a new subscription, so a second one would bill the customer twice.
+            sub_id = str(billing.get("stripe_subscription_id") or "")
+            if sub_id and await client.subscription_is_running(sub_id, str(billing.get("subscription_status") or "")):
+                raise HTTPException(
+                    status_code=409,
+                    detail="ALREADY_SUBSCRIBED: This workspace already pays for a plan. Press Manage Subscription to change or cancel it.",
+                )
+            try:
+                session = await _checkout(billing.get("stripe_customer_id") or None)
+            except StripeApiError as exc:
+                if not exc.customer_missing:
+                    raise
+                # No customer means no subscription either, so the plan saved with it was never paid for here.
+                db.upsert_tenant_billing(
+                    tenant_id, stripe_subscription_id="", subscription_status="none", plan_tier="cloud_free"
+                )
+                session = await _checkout(None)
         except StripeApiError as exc:
             raise HTTPException(status_code=502 if exc.status_code >= 500 else exc.status_code, detail=exc.message) from exc
 
@@ -754,6 +793,12 @@ def create_app(
                 return_url=f"{public_base_url(request)}/app?tab=billing",
             )
         except StripeApiError as exc:
+            if exc.customer_missing:
+                raise HTTPException(
+                    status_code=409,
+                    detail="STRIPE_CUSTOMER_MISSING: Stripe has no record of this customer for the key in use, for example "
+                    "because it was created in test mode. Press Upgrade to start a new subscription.",
+                ) from exc
             raise HTTPException(status_code=502 if exc.status_code >= 500 else exc.status_code, detail=exc.message) from exc
         return portal
 
@@ -967,6 +1012,74 @@ def create_app(
         db.create_session(user_id=str(user["id"]), tenant_id=tenant_id, token_hash=ses_hash)
         _set_session_cookie(response, raw_ses, request)
         return {"session_token": raw_ses, "session": db.get_active_session_by_hash(ses_hash)}
+
+    def _send_mail_logged(mailer: Mailer, user_id: str, to: str, subject: str, text: str) -> None:
+        try:
+            mailer.send(to, subject, text)
+        except Exception:
+            logger.exception("Could not send '%s' to user %s", subject, user_id)
+
+    def _start_password_reset(mailer: Mailer, base: str, email: str) -> None:
+        user = db.get_user_by_email(email)
+        if user is None or not user["is_active"]:
+            return
+        raw, _, token_hash = generate_opaque_token("f44_rst")
+        if not db.create_password_reset(str(user["id"]), token_hash):
+            return
+        _send_mail_logged(
+            mailer, str(user["id"]), email, "Reset your F-44 password",
+            f"Someone asked to reset the password for {email} at {base}.\n\n"
+            f"To choose a new password, open this link within 30 minutes. It works once.\n\n{base}/reset#token={raw}\n\n"
+            "If this wasn't you, ignore this email. Your password has not changed.\n",
+        )
+
+    @app.post("/api/v1/auth/password/forgot")
+    async def forgot_password(req: ForgotPasswordRequest, request: Request, background: BackgroundTasks) -> Dict[str, Any]:
+        _rl(request, "auth_forgot", limit=10, window=900.0)
+        mailer = Mailer.from_env()
+        # The link must use a fixed address. Taking it from the Host header would let an attacker
+        # send a real user a link that hands the token to the attacker's site.
+        base = os.environ.get("F44_PUBLIC_BASE_URL", "").strip().rstrip("/")
+        if mailer is None or not base:
+            raise HTTPException(
+                status_code=503,
+                detail="PASSWORD_RESET_UNAVAILABLE: This server is not set up to send email. Contact whoever runs it.",
+            )
+        try:
+            email = validate_email(req.email)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Looked up after the reply is sent, so neither the reply nor its timing shows who has an account.
+        background.add_task(_start_password_reset, mailer, base, email)
+        return {"status": "ACCEPTED", "message": "If that email has an account, a reset link is on its way. It works for 30 minutes."}
+
+    @app.post("/api/v1/auth/password/reset")
+    async def reset_password(
+        req: ResetPasswordRequest, request: Request, response: Response, background: BackgroundTasks
+    ) -> Dict[str, Any]:
+        _rl(request, "auth_reset", limit=20, window=900.0)
+        new_hash = await asyncio.to_thread(hash_password, req.password)
+        user = db.use_password_reset(sha256_hex(req.token), new_hash)
+        if user is None:
+            raise HTTPException(status_code=400, detail="RESET_LINK_INVALID: This link has expired or was already used.")
+        email = str(user["email"])
+        for m in db.get_user_memberships(str(user["id"])):
+            db.append_audit_log(
+                vault=vault,
+                tenant_id=str(m["tenant_id"]),
+                mcp_method="auth/password_reset",
+                decision="ALLOW",
+                reason=f"{email} set a new password with an emailed link; their sessions were ended",
+            )
+        mailer = Mailer.from_env()
+        if mailer is not None:
+            background.add_task(
+                _send_mail_logged, mailer, str(user["id"]), email, "Your F-44 password was changed",
+                f"The password for {email} was just changed, and every device was signed out.\n\n"
+                "If this wasn't you, reset your password again now and check who else can open your email.\n",
+            )
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return {"status": "PASSWORD_CHANGED"}
 
     @app.post("/api/v1/auth/logout")
     async def logout(

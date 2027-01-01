@@ -11,6 +11,11 @@ primary_region = "sin"
   F44_OPENAPI_DOCS = "0"
   F44_CLOUDFLARE_ANALYTICS = "1"
   F44_PUBLIC_BASE_URL = "https://agenticaiproxy.com"
+  # Password reset email. Set the key with: fly secrets set F44_SMTP_PASSWORD=...
+  F44_SMTP_HOST = "smtp.resend.com"
+  F44_SMTP_PORT = "465"
+  F44_SMTP_USER = "resend"
+  F44_MAIL_FROM = "F-44 <noreply@agenticaiproxy.com>"
 
 [mounts]
   source = "f44_data"

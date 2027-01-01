@@ -206,6 +206,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     .hidden { display: none !important; }
     .toast {
+      position: sticky;
+      top: 10px;
+      z-index: 50;
       margin: 10px 0 14px;
       padding: 10px 14px;
       border-radius: 10px;
@@ -272,7 +275,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <span class="brand-sep">|</span>
           <span style="font-weight:500;">Agentic AI Proxy</span>
         </a>
-        <span class="badge">v3.2 Open-Core</span>
+        <span class="badge">v3.3 Open-Core</span>
       </div>
       <div id="header-auth" class="row-actions hidden">
         <span id="tenant-pill" class="badge ok"></span>
@@ -300,7 +303,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <input id="login-password" type="password" placeholder="Min 10 characters" />
           <div style="margin-top:16px;">
             <button class="btn btn-primary" data-act="doLogin">Sign In</button>
+            <button class="btn" data-act="forgotPassword">Forgot password?</button>
           </div>
+          <p id="forgot-msg" role="status" class="hidden" style="margin:14px 0 0;"></p>
         </div>
         <div class="card">
           <h2>Create Workspace</h2>
@@ -642,6 +647,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <button id="bill-portal-btn" class="btn btn-sm hidden" data-act="openBillingPortal">Manage Subscription</button>
             </div>
           </div>
+          <div id="bill-msg" role="status" class="toast hidden"></div>
           <div id="bill-note" style="font-size:13px;color:var(--muted);margin-top:12px;"></div>
         </div>
         <div id="bill-plans-grid" class="grid-2"></div>
@@ -680,16 +686,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     try {
       const me = await api('/api/v1/auth/me');
       enterApp(me);
-      const qp = new URLSearchParams(location.search);
-      if (qp.get('billing') === 'success') {
-        switchTab('billing');
-        notify('Stripe checkout completed! Subscription status will sync via webhook.');
-      } else if (qp.get('billing') === 'canceled') {
-        switchTab('billing');
-        notify('Stripe checkout canceled — no charge was made.', true);
-      } else if (qp.get('tab') === 'billing') {
-        switchTab('billing');
-      }
     } catch (_) {
       if (state.session) return; // signed in while this check was still running
       document.getElementById('auth-view').classList.remove('hidden');
@@ -706,6 +702,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('tenant-pill').textContent = me.tenant_slug;
     document.getElementById('role-pill').textContent = 'role: ' + me.role;
     refreshAll();
+    openLinkedTab();
+  }
+
+  // Runs after sign-in too, so "Choose Pro" on the homepage and the return from Stripe both end on Billing.
+  function openLinkedTab() {
+    const qp = new URLSearchParams(location.search);
+    if (!qp.has('billing') && qp.get('tab') !== 'billing') return;
+    switchTab('billing');
+    if (qp.get('billing') === 'success') waitForPlan();
+    if (qp.get('billing') === 'canceled') billingMessage('Checkout was canceled. You have not been charged.');
+    history.replaceState(null, '', location.pathname);
+  }
+
+  // Stripe reports a payment separately from sending the customer back, usually a few seconds later.
+  async function waitForPlan() {
+    for (let i = 0; i < 20; i++) {
+      billingMessage('Checkout finished. Waiting for Stripe to confirm your plan...');
+      await loadBilling();
+      if (['active', 'trialing'].includes(state.subscriptionStatus)) return billingMessage('Your plan is active.');
+      await new Promise(r => setTimeout(r, 3000));
+    }
+    billingMessage('Stripe has not confirmed this plan yet. Press Refresh in a few minutes. If it still is not active, contact support before paying again.', true);
+  }
+
+  function billingMessage(text, isErr=false) {
+    const el = document.getElementById('bill-msg');
+    el.textContent = text;
+    el.className = 'toast ' + (isErr ? 'err' : 'ok');
   }
 
   // There are two kinds of lock: the whole workspace, and one server (set by "Deny + Kill").
@@ -736,6 +760,21 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       });
       enterApp(data.session);
     } catch (e) { notify(e.message, true); }
+  }
+
+  async function forgotPassword() {
+    const email = document.getElementById('login-email').value.trim();
+    const el = document.getElementById('forgot-msg');
+    el.classList.remove('hidden');
+    if (!email) {
+      el.textContent = 'Type your email above, then press Forgot password? again.';
+      document.getElementById('login-email').focus();
+      return;
+    }
+    el.textContent = 'Sending...';
+    try {
+      el.textContent = (await api('/api/v1/auth/password/forgot', { method: 'POST', body: JSON.stringify({ email }) })).message;
+    } catch (e) { el.textContent = e.message; }
   }
 
   async function doSignup() {
@@ -1152,7 +1191,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       const mode = data.stripe_mode || 'unconfigured';
       document.getElementById('bill-plan-badge').textContent = 'plan: ' + (b.plan_tier || 'cloud_free');
       const stEl = document.getElementById('bill-status-badge');
-      const st = b.subscription_status || 'none';
+      const st = state.subscriptionStatus = b.subscription_status || 'none';
       stEl.textContent = 'status: ' + st;
       stEl.className = 'badge ' + ((st === 'active' || st === 'trialing') ? 'ok' : ((st === 'past_due' || st === 'canceled') ? 'danger' : ''));
       const modeEl = document.getElementById('bill-mode-badge');
@@ -1178,11 +1217,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       const grid = document.getElementById('bill-plans-grid');
       const paidPlans = (data.plans || []).filter(p => p.id === 'cloud_pro' || p.id === 'cloud_team');
       grid.innerHTML = paidPlans.map(p => {
-        const isCurrent = b.plan_tier === p.id;
+        const isCurrent = b.plan_tier === p.id && !state.stripeCustomerMissing;
+        const paying = ['active', 'trialing', 'past_due', 'unpaid'].includes(st) && !state.stripeCustomerMissing;
         const feats = (p.features || []).map(f => `<li style="margin:4px 0;">${esc(f)}</li>`).join('');
         let actionHtml = '';
         if (isCurrent) {
           actionHtml = '<span class="badge ok">Current Plan</span>';
+        } else if (p.checkout_ready && paying) {
+          actionHtml = `<button class="btn btn-primary" data-act="openBillingPortal">Change to ${esc(p.name)}</button>`;
         } else if (p.checkout_ready) {
           actionHtml = `<button class="btn btn-primary" data-act="startCheckout" data-a1="${esc(p.id)}">Upgrade to ${esc(p.name)}</button>`;
         } else {
@@ -1217,7 +1259,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       } else {
         throw new Error('Stripe did not return a checkout URL.');
       }
-    } catch (e) { notify(e.message, true); }
+    } catch (e) { billingMessage(e.message, true); }
   }
 
   async function openBillingPortal() {
@@ -1228,12 +1270,18 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       } else {
         throw new Error('Stripe did not return a billing portal URL.');
       }
-    } catch (e) { notify(e.message, true); }
+    } catch (e) {
+      if (e.message.startsWith('STRIPE_CUSTOMER_MISSING')) {
+        state.stripeCustomerMissing = true;
+        await loadBilling();
+      }
+      billingMessage(e.message, true);
+    }
   }
 
   // One listener instead of inline click attributes, so the page's CSP can refuse inline handlers.
   // Arguments are read from data-a1/data-a2 as plain text and are never parsed as code.
-  const ACTIONS = { addMember, clearTaint, createBudget, createChannel, createPolicy, createServer, createToken, decide, deleteBudget, deleteChannel, deletePolicy, deleteServer, disarmKillSwitch, doLogin, doSignup, loadApprovals, loadBilling, loadPinned, loadTaints, logout, openBillingPortal, renderChannelFields, repinTool, revokeToken, startCheckout, switchTab, toggleKillSwitch, verifyAudit, disarmServer, removeMember };
+  const ACTIONS = { addMember, clearTaint, createBudget, createChannel, createPolicy, createServer, createToken, decide, deleteBudget, deleteChannel, deletePolicy, deleteServer, disarmKillSwitch, doLogin, doSignup, loadApprovals, loadBilling, loadPinned, loadTaints, logout, openBillingPortal, renderChannelFields, repinTool, revokeToken, startCheckout, switchTab, toggleKillSwitch, verifyAudit, disarmServer, removeMember, forgotPassword };
   function runAction(name, el) {
     if (Object.prototype.hasOwnProperty.call(ACTIONS, name)) ACTIONS[name](...['a1', 'a2'].filter(k => k in el.dataset).map(k => el.dataset[k]));
   }
