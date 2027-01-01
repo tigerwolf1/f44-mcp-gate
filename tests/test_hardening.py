@@ -467,6 +467,25 @@ class AccountsAndBilling(Base):
         self.assertIn(",'=1+1,", (await self.c.get("/api/v1/audit/export?format=csv", headers=ws["h"])).text)
 
 
+class TermsAcceptance(Base):
+    async def asyncSetUp(self) -> None:
+        with mock.patch.dict(os.environ, {"F44_REQUIRE_TERMS": "1"}):
+            await super().asyncSetUp()
+
+    async def test_a_workspace_needs_accepted_terms_and_the_version_is_recorded(self) -> None:
+        mail = f"o@{os.urandom(4).hex()}.test"
+        body = {"workspace_name": "Terms Co", "display_name": "O", "email": mail, "password": PW}
+        r = await self.c.post("/api/v1/auth/signup", json=body)
+        self.assertEqual(r.status_code, 400)
+        self.assertIsNone(self.app.state.db.get_user_by_email(mail))
+        r = await self.c.post("/api/v1/auth/signup", json={**body, "accept_terms": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        rows = self.app.state.db.list_audit_logs(str(r.json()["session"]["tenant_id"]))
+        version = re.search(r"Version (\S+),", (ROOT / "TERMS_OF_SERVICE.md").read_text()).group(1)
+        self.assertIn(f"{mail} accepted Terms of Service version {version}", [x["reason"] for x in rows])
+        self.assertIn('id="su-terms"', (await self.c.get("/app")).text)
+
+
 MAIL_ENV = {
     "F44_SMTP_HOST": "smtp.test", "F44_SMTP_USER": "u", "F44_SMTP_PASSWORD": "p",
     "F44_MAIL_FROM": "F-44 <noreply@gate.test>", "F44_PUBLIC_BASE_URL": "https://gate.test",

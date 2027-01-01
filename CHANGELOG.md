@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.0
+
+- `F44_REQUIRE_TERMS=1` makes new workspaces accept the Terms of Service. The version accepted is recorded in the audit log.
+- Terms of Service 2.2: business use, and a fuller liability section.
+
 ## 3.3.0
 
 - Password reset by email. Links work once, for 30 minutes, and at most 3 are sent per account per hour. Setting a new password ends all of that user's sessions. Proxy tokens keep working.

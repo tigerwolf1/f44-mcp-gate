@@ -27,6 +27,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import parse_qs, urlparse
@@ -82,7 +83,7 @@ from .security import (
 )
 from .slack import build_resolved_slack_blocks, verify_slack_signature
 from .tool_integrity import compute_tool_schema_hash
-from .ui_dashboard import DASHBOARD_HTML
+from .ui_dashboard import DASHBOARD_HTML, TERMS_CHECKBOX
 from .ui_reset import RESET_HTML
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,7 @@ class SignupRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=10, max_length=128)
+    accept_terms: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -472,17 +474,27 @@ def create_app(
 
     root_dir = Path(__file__).resolve().parent.parent
 
+    # For a hosted service with its own Terms: new workspaces must accept them, and the version is recorded.
+    terms_version = ""
+    dashboard_html = DASHBOARD_HTML
+    if os.environ.get("F44_REQUIRE_TERMS", "0").strip() == "1":
+        found = re.search(r"^Version (\S+),", (root_dir / "TERMS_OF_SERVICE.md").read_text(encoding="utf-8"), re.M)
+        if found is None:
+            raise RuntimeError("F44_REQUIRE_TERMS=1 but TERMS_OF_SERVICE.md has no 'Version X,' line.")
+        terms_version = found.group(1)
+        dashboard_html = DASHBOARD_HTML.replace("<!-- TERMS -->", TERMS_CHECKBOX)
+
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def landing_page() -> HTMLResponse:
         idx = root_dir / "index.html"
         if idx.is_file():
             return _html_page(idx.read_text(encoding="utf-8"), analytics=True)
-        return _html_page(DASHBOARD_HTML)
+        return _html_page(dashboard_html)
 
     @app.get("/app", response_class=HTMLResponse, include_in_schema=False)
     @app.get("/console", response_class=HTMLResponse, include_in_schema=False)
     async def dashboard_page() -> HTMLResponse:
-        return _html_page(DASHBOARD_HTML)
+        return _html_page(dashboard_html)
 
     @app.get("/reset", response_class=HTMLResponse, include_in_schema=False)
     async def reset_page() -> HTMLResponse:
@@ -958,6 +970,11 @@ def create_app(
                 detail="SIGNUP_DISABLED: Public workspace registration is disabled on this instance.",
             )
         _rl(request, "auth_signup", limit=15, window=60.0)
+        if terms_version and not req.accept_terms:
+            raise HTTPException(
+                status_code=400,
+                detail=f"TERMS_NOT_ACCEPTED: Read {public_base_url(request)}/legal/terms and send accept_terms=true.",
+            )
         try:
             email = validate_email(req.email)
             slug = validate_slug(req.workspace_slug or _slugify(req.workspace_name), "workspace_slug")
@@ -977,6 +994,14 @@ def create_app(
             password_hash=pw_hash,
             display_name=req.display_name.strip(),
         )
+        if terms_version:
+            db.append_audit_log(
+                vault=vault,
+                tenant_id=str(tenant["id"]),
+                mcp_method="auth/accept_terms",
+                decision="ALLOW",
+                reason=f"{email} accepted Terms of Service version {terms_version}",
+            )
         for rule in DEFAULT_STARTER_RULES:
             db.create_policy_rule(
                 tenant_id=str(tenant["id"]),

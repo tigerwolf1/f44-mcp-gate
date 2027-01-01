@@ -4,6 +4,12 @@ White clean-room laboratory + PCB circuit + F-44 glass tile backdrop.
 Zero external CDNs, full XSS escaping via `textContent`/`esc()`.
 """
 
+# Put in place of <!-- TERMS --> when F44_REQUIRE_TERMS=1.
+TERMS_CHECKBOX = """<label for="su-terms" style="display:flex;gap:8px;align-items:flex-start;margin-top:16px;">
+            <input id="su-terms" type="checkbox" style="width:auto;margin:3px 0 0;" />
+            <span>I accept the <a href="/legal/terms" target="_blank" rel="noopener">Terms of Service</a> and have read the <a href="/legal/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span>
+          </label>"""
+
 DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -317,6 +323,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <input id="su-email" type="email" placeholder="alex@acme.io" />
           <label>Password (10+ chars)</label>
           <input id="su-password" type="password" placeholder="Strong passphrase" />
+          <!-- TERMS -->
           <div style="margin-top:16px;">
             <button class="btn btn-primary" data-act="doSignup">Create Workspace</button>
           </div>
@@ -778,6 +785,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   async function doSignup() {
+    const terms = document.getElementById('su-terms');
+    if (terms && !terms.checked) {
+      notify('Tick the box to accept the Terms of Service first.', true);
+      return terms.focus();
+    }
     try {
       const data = await api('/api/v1/auth/signup', {
         method: 'POST',
@@ -786,6 +798,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           display_name: document.getElementById('su-name').value,
           email: document.getElementById('su-email').value,
           password: document.getElementById('su-password').value,
+          accept_terms: !!(terms && terms.checked),
         })
       });
       enterApp(data.session);
