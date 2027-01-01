@@ -1,34 +1,37 @@
-# Privacy Policy — `agenticaiproxy.com`
+# Privacy Policy: agenticaiproxy.com
 
-**Document Version:** 1.0  
-**Operator:** `agenticaiproxy.com`  
-**Privacy Contact:** `privacy@agenticaiproxy.com`
+Version 2.0, January 2027
+Operator: agenticaiproxy.com, Queensland, Australia
+Contact: privacy@agenticaiproxy.com
 
-> **Legal Notice:** Privacy policy template — have qualified counsel review for GDPR, CCPA, and Australian Privacy Act applicability in your target markets.
+This covers the hosted service. If you run F-44 yourself, your data stays on your own systems and we do not receive it.
 
----
+## What we store
+- Account: name, email address, role, and a scrypt hash of your password (not the password).
+- Workspace settings: MCP server addresses, rules, budgets and team members.
+- Credentials you give us for your MCP servers and Slack: encrypted with AES-256-GCM.
+- Proxy tokens: a SHA-256 hash only. The token is shown once.
+- Tool definitions from your MCP servers, so changes can be detected.
+- Held calls: the tool name and its arguments, with secret-looking fields removed and long text shortened. Arguments can still contain personal information if your agent sends it.
+- Audit log: time, tool name, decision, reason, and a hash of the arguments.
+- Billing: plan, subscription status, and Stripe customer and subscription IDs. Stripe handles card details. We never receive them.
 
-## 1. What Data We Actually Collect
-We minimize data collection to what the proxy and billing engine strictly require:
-- **Pilot & Commercial License Inquiries:** Company name, work email address, role/fleet size, optional notes/domain submitted via `/v1/leads/pilot` or `/v1/sales/license-inquiry`.
-- **Stripe Billing Data:** Subscription tier, Stripe customer/subscription IDs, customer email, and payment status delivered via verified Stripe webhooks. **We never see, touch, or store raw credit card numbers.**
-- **Cryptographic Security Records:** Registered agent IDs, Ed25519 **public** keys, capability token hashes/JTIs, Notary certificate IDs, and SHA-256 / HMAC-SHA256 tamper-evident audit ledger entries.
-- **Transient Network Metadata:** Client IP addresses are processed temporarily **in memory** by the sliding-window rate limiter to stop spam and DoS floods (not sold or used for ad tracking).
+## What we do not store
+The content of tool responses. It is checked in memory and passed on.
 
-## 2. How We Use Data
-- Provision and enforce paid licenses and Notary certificate verification (`/v1/certificates/{cert_id}/verify`).
-- Respond to 30-day self-hosted pilot requests and commercial license inquiries.
-- Maintain security, prevent abuse/SSRF/chargebacks, and verify audit-chain integrity.
+## Other information we handle
+- Your IP address is held in memory to limit repeated requests.
+- One sign-in cookie keeps you logged in for up to 7 days. There are no advertising or analytics cookies in the application.
+- The homepage demo runs on made-up data in a temporary workspace that is deleted within minutes.
 
-## 3. Data Sharing & Zero Selling
-- **We NEVER sell, rent, or trade personal data** to advertisers or data brokers.
-- Third-party processors are limited strictly to infrastructure you enable: **Stripe** (payments), hosting/CDN (e.g., Fly.io / Render / Cloudflare), and optional SMTP/webhook endpoints configured by the operator.
+## Who else handles data
+- Fly.io hosts the application. Cloudflare carries traffic to it. Stripe handles payments.
+- Slack and any webhook you connect receive the approval requests you ask us to send there.
 
-## 4. Security Measures
-- Fail-closed operator authentication (`X-Admin-Key` verified with constant-time `hmac.compare_digest`).
-- Constant-time HMAC-SHA256 Stripe webhook verification with 300-second replay window.
-- Strict HTTP security headers (`CSP`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`), SSRF blocking, and non-root container execution.
+These companies may handle data outside Australia. We do not sell personal information.
 
-## 5. Retention & Deletion Requests
-- Audit chain entries remain append-only for cryptographic integrity while a workspace operates.
-- To request export or deletion of your inquiry/lead contact information, email `privacy@agenticaiproxy.com` from the email address on file.
+## How long we keep it
+Account, workspace and audit records are kept while the workspace exists. To get a copy, correct something, or have a workspace deleted, email the contact above.
+
+## Complaints
+Email us first. If you are in Australia and not satisfied, you can contact the Office of the Australian Information Commissioner at oaic.gov.au.

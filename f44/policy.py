@@ -14,10 +14,13 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import fnmatch
-import re
 import threading
 import time
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, Iterator, List, Optional, Tuple
+
+import regex
+
+from .safe_regex import RegexTimeout, compile_or_raise, search as regex_search
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,64 @@ def _resolve_arg_path(arguments: Dict[str, Any], path: str) -> Tuple[bool, Any]:
     return True, cur
 
 
-def _matches_condition(arguments: Dict[str, Any], cond: Dict[str, Any]) -> bool:
+_OPS = frozenset(
+    {"regex", "eq", "neq", "gt", "gte", "lt", "lte", "contains", "not_ends_with", "exists"}
+)
+_SQL_COMMENT_RE = regex.compile(r"/\*.*?\*/|--[^\n]*", regex.DOTALL)
+
+
+def validate_tool_pattern(pattern: str) -> None:
+    """Raises ValueError if a `re:` pattern does not compile (it would otherwise never match)."""
+    pat = str(pattern or "").strip()
+    if pat.startswith("re:"):
+        compile_or_raise(pat[3:])
+
+
+def validate_arg_conditions(conditions: Any) -> None:
+    """Raises ValueError for a condition that could never match, instead of saving a rule that does nothing."""
+    if not isinstance(conditions, list):
+        raise ValueError("arg_conditions must be a list.")
+    for cond in conditions:
+        if not isinstance(cond, dict):
+            raise ValueError("each arg_condition must be an object.")
+        op = str(cond.get("op") or "exists").strip().lower()
+        if op not in _OPS:
+            raise ValueError(f"unknown operator '{op}' (use one of {', '.join(sorted(_OPS))}).")
+        if not str(cond.get("path") or "").strip():
+            raise ValueError("arg_condition needs a 'path' (use * for all arguments).")
+        if op == "regex":
+            compile_or_raise(str(cond.get("value") or ""))
+        if op in ("gt", "gte", "lt", "lte"):
+            try:
+                float(cond.get("value"))  # type: ignore[arg-type]
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"operator '{op}' needs a numeric value.") from exc
+
+
+def _leaf_strings(node: Any) -> Iterator[str]:
+    if isinstance(node, dict):
+        for v in node.values():
+            yield from _leaf_strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _leaf_strings(v)
+    elif node is not None:
+        yield str(node)
+
+
+def _text_variants(raw: Any) -> List[str]:
+    """
+    The texts a `regex`/`contains` condition is tried against for DENY and REQUIRE_APPROVAL rules.
+
+    `str(dict)` writes a newline as the two characters backslash-n, so `DROP\\s+TABLE` did not match
+    SQL with a line break in it. The argument values themselves are therefore tried too, along with
+    a copy that has SQL comments replaced by a space.
+    """
+    values = "\n".join(_leaf_strings(raw))
+    return list(dict.fromkeys([str(raw), values, _SQL_COMMENT_RE.sub(" ", values)]))
+
+
+def _matches_condition(arguments: Dict[str, Any], cond: Dict[str, Any], widen: bool = True) -> bool:
     """
     Evaluates one structured argument condition:
     {
@@ -57,8 +117,10 @@ def _matches_condition(arguments: Dict[str, Any], cond: Dict[str, Any]) -> bool:
 
     if path == "*":
         found, actual = True, str(arguments)
+        source: Any = arguments
     else:
         found, actual = _resolve_arg_path(arguments, path)
+        source = actual
 
     if op == "exists":
         return found if expected is not False else (not found)
@@ -66,12 +128,14 @@ def _matches_condition(arguments: Dict[str, Any], cond: Dict[str, Any]) -> bool:
         return False
 
     if op == "regex":
+        texts = _text_variants(source) if widen else [str(actual)]
         try:
-            return re.search(str(expected or ""), str(actual)) is not None
-        except re.error:
+            return any(regex_search(str(expected or ""), t) for t in texts)
+        except regex.error:
             return False
     if op == "contains":
-        return str(expected or "").lower() in str(actual).lower()
+        texts = _text_variants(source) if widen else [str(actual)]
+        return any(str(expected or "").lower() in t.lower() for t in texts)
     if op == "not_ends_with":
         return not str(actual).lower().endswith(str(expected or "").lower())
     if op == "eq":
@@ -100,8 +164,8 @@ def matches_tool_pattern(tool_name: str, pattern: str) -> bool:
     pat = str(pattern or "*").strip()
     if pat.startswith("re:"):
         try:
-            return re.search(pat[3:], tool_name) is not None
-        except re.error:
+            return regex_search(pat[3:], tool_name)
+        except regex.error:
             return False
     return fnmatch.fnmatchcase(tool_name, pat)
 
@@ -133,11 +197,22 @@ def evaluate_policy(
     enabled_rules.sort(key=lambda r: (int(r.get("priority", 100)), str(r.get("id", ""))))
 
     for rule in enabled_rules:
-        if not matches_tool_pattern(tool_name, str(rule.get("tool_pattern", "*"))):
-            continue
-        conditions = rule.get("arg_conditions") or []
-        if conditions and not all(_matches_condition(arguments, c) for c in conditions):
-            continue
+        # ALLOW rules match only the literal text, so the extra text variants can never loosen a policy.
+        widen = str(rule.get("action", "DENY")).upper() != "ALLOW"
+        try:
+            if not matches_tool_pattern(tool_name, str(rule.get("tool_pattern", "*"))):
+                continue
+            conditions = rule.get("arg_conditions") or []
+            if conditions and not all(_matches_condition(arguments, c, widen) for c in conditions):
+                continue
+        except RegexTimeout:
+            return PolicyDecision(
+                action="DENY",
+                rule_id=str(rule.get("id") or ""),
+                rule_name=str(rule.get("name") or "unnamed_rule"),
+                reason=f"Rule '{rule.get('name', 'unnamed_rule')}' took too long to evaluate; blocked rather than skipped.",
+                timeout_seconds=0,
+            )
         action = str(rule.get("action", "DENY")).upper()
         if action not in ("ALLOW", "DENY", "REQUIRE_APPROVAL"):
             action = "DENY"
@@ -224,6 +299,9 @@ class RunawayLoopGuard:
             if len(dq) >= self.max_identical_calls:
                 return False, len(dq)
             dq.append(now)
+            if len(self._calls) > 10000:
+                for stale in [k for k, v in self._calls.items() if not v or v[-1] <= cutoff]:
+                    del self._calls[stale]
             return True, len(dq)
 
 
@@ -236,7 +314,12 @@ DEFAULT_STARTER_RULES: List[Dict[str, Any]] = [
             {
                 "path": "*",
                 "op": "regex",
-                "value": r"(?i)\b(DROP\s+TABLE|DROP\s+DATABASE|TRUNCATE\s+TABLE|DELETE\s+FROM)\b",
+                "value": (
+                    r"(?i)\bDROP\s+(?:TABLE|DATABASE|SCHEMA|VIEW|MATERIALIZED|INDEX|COLUMN|ROLE|USER|FUNCTION|TRIGGER|SEQUENCE|TYPE|EXTENSION|OWNED)\b"
+                    r"|\bTRUNCATE\s+TABLE\b|(?:^|;)\s*TRUNCATE\s+\S"
+                    r"|\bDELETE\s+FROM\b"
+                    r"|\bUPDATE\s+\S+\s+SET\b(?![\s\S]*\bWHERE\b)"
+                ),
             }
         ],
         "action": "REQUIRE_APPROVAL",

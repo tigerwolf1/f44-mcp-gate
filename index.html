@@ -765,15 +765,52 @@
     .footer-links a:hover { color: var(--orange); }
 
     /* ---------- Responsive ---------- */
+    .nav-toggle { display: none; }
+    @media (max-width: 860px) {
+      nav.topbar { flex-wrap: wrap; }
+      .nav-toggle {
+        display: grid;
+        gap: 6px;
+        place-content: center;
+        width: 44px;
+        height: 44px;
+        margin: -6px -6px -6px 0;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        cursor: pointer;
+      }
+      .nav-toggle span { width: 20px; height: 2px; border-radius: 2px; background: var(--ink); }
+      .nav-links { display: none; }
+      .topbar.open .nav-links {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0;
+        width: 100%;
+        padding: 4px 6px 6px 0;
+        font-size: 16px;
+      }
+      .topbar.open .nav-link { padding: 12px 0; border-top: 1px solid var(--line); }
+      .topbar.open .btn-nav { justify-content: center; margin-top: 8px; padding: 12px 16px; font-size: 15px; }
+    }
+    /* The labels are part of the hero picture. On narrower screens, start it beside the headline, not under it. */
+    @media (min-width: 961px) and (max-width: 1320px) {
+      .hero-media { left: 46%; }
+      .hero-img { object-position: 74% center; }
+      .hero-veil { background: linear-gradient(90deg, #fafbfd 0%, rgba(250, 251, 253, 0) 16%); }
+      .hero-stack { max-width: 44vw; }
+      .tile-hotspots { display: none; }
+    }
+    @media (min-width: 961px) and (max-width: 1100px) { .hero-img { object-position: 88% center; } }
     @media (max-width: 960px) {
-      .nav-right a.nav-link { display: none; }
       .hero-stage {
         min-height: auto;
         flex-direction: column;
         align-items: stretch;
       }
       .hero-copy {
-        padding: 102px 22px 24px;
+        padding: 28px 22px 24px;
       }
       .hero-stack { max-width: 100%; }
       .hero-media {
@@ -781,6 +818,7 @@
         inset: auto;
         width: 100%;
         aspect-ratio: 16 / 9;
+        max-height: 460px;
         background: #f5f7f9;
       }
       .hero-parallax { inset: 0; }
@@ -823,7 +861,8 @@
         <span class="brand-sep">|</span>
         <span class="brand-sub">Agentic AI Proxy</span>
       </a>
-      <div class="nav-right">
+      <button type="button" id="nav-toggle" class="nav-toggle" data-act="toggleNav" aria-expanded="false" aria-controls="nav-links" aria-label="Menu"><span></span><span></span></button>
+      <div class="nav-right nav-links" id="nav-links">
         <a class="nav-link" href="#demo">Live demo</a>
         <a class="nav-link" href="#quickstart">Setup</a>
         <a class="nav-link" href="#security">Security</a>
@@ -853,11 +892,11 @@
 
       <!-- Clickable hotspots directly over the 5 3D glass tiles -->
       <div class="tile-hotspots" aria-label="Interactive security gate shortcuts">
-        <button class="hotspot hotspot-allow" title="Verified Execution — Run safe read demo" onclick="jumpDemo('safe_read')"></button>
-        <button class="hotspot hotspot-human" title="Human Approval — Run Slack hold demo" onclick="jumpDemo('destructive_sql')"></button>
-        <button class="hotspot hotspot-f44" title="F-44 Policy Gate — Run cumulative budget demo" onclick="jumpDemo('salami_slicing')"></button>
-        <button class="hotspot hotspot-vault" title="Vault & Secret DLP — Run DLP redaction demo" onclick="jumpDemo('dlp_secret_leak')"></button>
-        <button class="hotspot hotspot-scan" title="Threat & Poison Scan — Run poisoned tool scan" onclick="jumpDemo('tool_poisoning')"></button>
+        <button class="hotspot hotspot-allow" title="Verified Execution — Run safe read demo" data-act="jumpDemo" data-a1="safe_read"></button>
+        <button class="hotspot hotspot-human" title="Human Approval — Run Slack hold demo" data-act="jumpDemo" data-a1="destructive_sql"></button>
+        <button class="hotspot hotspot-f44" title="F-44 Policy Gate — Run cumulative budget demo" data-act="jumpDemo" data-a1="salami_slicing"></button>
+        <button class="hotspot hotspot-vault" title="Vault & Secret DLP — Run DLP redaction demo" data-act="jumpDemo" data-a1="dlp_secret_leak"></button>
+        <button class="hotspot hotspot-scan" title="Threat & Poison Scan — Run poisoned tool scan" data-act="jumpDemo" data-a1="tool_poisoning"></button>
       </div>
 
       <div class="hero-copy">
@@ -878,7 +917,7 @@
           </ul>
           <div class="hero-ctas">
             <a href="#demo" class="pill-btn pill-dark">Try live demo <span aria-hidden="true">&#8599;</span></a>
-            <button type="button" class="pill-btn pill-orange" onclick="openReelModal()">Watch 13s film <span aria-hidden="true">&#9654;</span></button>
+            <button type="button" class="pill-btn pill-orange" data-act="openReelModal">Watch 13s film <span aria-hidden="true">&#9654;</span></button>
             <a href="https://github.com/tigerwolf1/f44-mcp-gate" target="_blank" rel="noopener" class="pill-btn pill-outline">View GitHub</a>
           </div>
           <div class="hero-micro">
@@ -890,15 +929,15 @@
       <div class="stage-rail-wrap">
         <div class="stage-rail-inner">
           <div class="stage-rail" role="navigation" aria-label="5-stage security pipeline">
-            <button class="rail-btn" onclick="jumpDemo('tool_poisoning')">01 INSPECT</button>
+            <button class="rail-btn" data-act="jumpDemo" data-a1="tool_poisoning">01 INSPECT</button>
             <span class="rail-dot">&middot;</span>
-            <button class="rail-btn" onclick="jumpDemo('dlp_secret_leak')">02 VAULT &amp; DLP</button>
+            <button class="rail-btn" data-act="jumpDemo" data-a1="dlp_secret_leak">02 VAULT &amp; DLP</button>
             <span class="rail-dot">&middot;</span>
-            <button class="rail-btn" onclick="jumpDemo('salami_slicing')">03 F-44 HOLD</button>
+            <button class="rail-btn" data-act="jumpDemo" data-a1="salami_slicing">03 F-44 HOLD</button>
             <span class="rail-dot">&middot;</span>
-            <button class="rail-btn" onclick="jumpDemo('destructive_sql')">04 HUMAN APPROVAL</button>
+            <button class="rail-btn" data-act="jumpDemo" data-a1="destructive_sql">04 HUMAN APPROVAL</button>
             <span class="rail-dot">&middot;</span>
-            <button class="rail-btn allow" onclick="jumpDemo('safe_read')">05 ALLOW</button>
+            <button class="rail-btn allow" data-act="jumpDemo" data-a1="safe_read">05 ALLOW</button>
           </div>
         </div>
       </div>
@@ -915,14 +954,14 @@
       </p>
       <div class="card">
         <div class="demo-btns">
-          <button class="demo-btn" data-sc="safe_read" onclick="runDemo('safe_read')">1. Safe Read (ALLOW)</button>
-          <button class="demo-btn hot" data-sc="destructive_sql" onclick="runDemo('destructive_sql')">2. DROP TABLE invoices (Hold &rarr; Slack)</button>
-          <button class="demo-btn" data-sc="high_value_refund" onclick="runDemo('high_value_refund')">3. Refund $2,400 (Hold &rarr; Slack)</button>
-          <button class="demo-btn" data-sc="tool_poisoning" onclick="runDemo('tool_poisoning')">4. Poisoned Tool Scan</button>
-          <button class="demo-btn" data-sc="rug_pull" onclick="runDemo('rug_pull')">5. Silent Rug-Pull Drift</button>
-          <button class="demo-btn" data-sc="dlp_secret_leak" onclick="runDemo('dlp_secret_leak')">6. Response Secret DLP Scrub</button>
-          <button class="demo-btn" data-sc="lethal_trifecta" onclick="runDemo('lethal_trifecta')">7. Lethal-Trifecta Taint Escalation</button>
-          <button class="demo-btn" data-sc="salami_slicing" onclick="runDemo('salami_slicing')">8. Anti-Salami-Slicing Budget (3&times;$400)</button>
+          <button class="demo-btn" data-sc="safe_read" data-act="runDemo" data-a1="safe_read">1. Safe Read (ALLOW)</button>
+          <button class="demo-btn hot" data-sc="destructive_sql" data-act="runDemo" data-a1="destructive_sql">2. DROP TABLE invoices (Hold &rarr; Slack)</button>
+          <button class="demo-btn" data-sc="high_value_refund" data-act="runDemo" data-a1="high_value_refund">3. Refund $2,400 (Hold &rarr; Slack)</button>
+          <button class="demo-btn" data-sc="tool_poisoning" data-act="runDemo" data-a1="tool_poisoning">4. Poisoned Tool Scan</button>
+          <button class="demo-btn" data-sc="rug_pull" data-act="runDemo" data-a1="rug_pull">5. Silent Rug-Pull Drift</button>
+          <button class="demo-btn" data-sc="dlp_secret_leak" data-act="runDemo" data-a1="dlp_secret_leak">6. Response Secret DLP Scrub</button>
+          <button class="demo-btn" data-sc="lethal_trifecta" data-act="runDemo" data-a1="lethal_trifecta">7. Lethal-Trifecta Taint Escalation</button>
+          <button class="demo-btn" data-sc="salami_slicing" data-act="runDemo" data-a1="salami_slicing">8. Anti-Salami-Slicing Budget (3&times;$400)</button>
         </div>
 
         <div id="demo-slack" class="slack-card hidden">
@@ -933,9 +972,9 @@
           <div style="font-size:12.5px;color:var(--muted);font-family:var(--mono);" id="ds-meta"></div>
           <pre class="term" id="ds-args" style="margin-top:10px;padding:12px 14px;"></pre>
           <div class="slack-actions">
-            <button class="pill-btn pill-emerald" style="padding:9px 18px;font-size:13.5px;" onclick="decideDemo('APPROVE')">Approve Once</button>
-            <button class="pill-btn pill-outline" style="padding:9px 18px;font-size:13.5px;" onclick="decideDemo('DENY')">Deny</button>
-            <button class="pill-btn pill-danger" style="padding:9px 18px;font-size:13.5px;" onclick="decideDemo('DENY_KILL')">Deny &amp; Kill Switch</button>
+            <button class="pill-btn pill-emerald" style="padding:9px 18px;font-size:13.5px;" data-act="decideDemo" data-a1="APPROVE">Approve Once</button>
+            <button class="pill-btn pill-outline" style="padding:9px 18px;font-size:13.5px;" data-act="decideDemo" data-a1="DENY">Deny</button>
+            <button class="pill-btn pill-danger" style="padding:9px 18px;font-size:13.5px;" data-act="decideDemo" data-a1="DENY_KILL">Deny &amp; Kill Switch</button>
           </div>
         </div>
 
@@ -953,15 +992,15 @@
       <p class="sec-sub">Works out of the box with Claude Code, Claude Desktop, Cursor, LangGraph, OpenAI Agents SDK, or local stdio MCP servers.</p>
       <div class="card">
         <div class="tabs">
-          <button class="tab active" onclick="showCfg('claude', this)">Claude Code / Desktop</button>
-          <button class="tab" onclick="showCfg('cursor', this)">Cursor</button>
-          <button class="tab" onclick="showCfg('langgraph', this)">LangGraph</button>
-          <button class="tab" onclick="showCfg('openai', this)">OpenAI Agents SDK</button>
-          <button class="tab" onclick="showCfg('wrap', this)">Local Laptop (--wrap)</button>
-          <button class="tab" onclick="showCfg('docker', this)">Self-Host (Postgres)</button>
+          <button class="tab active" data-act="showCfg" data-a1="claude">Claude Code / Desktop</button>
+          <button class="tab" data-act="showCfg" data-a1="cursor">Cursor</button>
+          <button class="tab" data-act="showCfg" data-a1="langgraph">LangGraph</button>
+          <button class="tab" data-act="showCfg" data-a1="openai">OpenAI Agents SDK</button>
+          <button class="tab" data-act="showCfg" data-a1="wrap">Local Laptop (--wrap)</button>
+          <button class="tab" data-act="showCfg" data-a1="docker">Self-Host (Postgres)</button>
         </div>
         <div style="position:relative;">
-          <button class="copy-btn" onclick="copyActiveCfg(this)">Copy</button>
+          <button class="copy-btn" data-act="copyActiveCfg">Copy</button>
           <pre class="term" id="cfg-claude"># Claude Code (Streamable HTTP — zero code changes)
 claude mcp add --transport http prod-db \
   https://agenticaiproxy.com/t/YOUR_WORKSPACE/s/prod-db/mcp \
@@ -1009,7 +1048,7 @@ server = MCPServerStreamableHttp(params={
 python3 -m f44.stdio_bridge \
   --wrap "npx -y @modelcontextprotocol/server-filesystem /tmp" \
   --policy-file ./f44_policies.json</pre>
-          <pre class="term hidden" id="cfg-docker"># Starts PostgreSQL 16 + F-44 MCP Gate v3.1
+          <pre class="term hidden" id="cfg-docker"># Starts PostgreSQL 16 + F-44 MCP Gate v3.2
 cp .env.example .env   # set F44_MASTER_KEY &amp; POSTGRES_PASSWORD
 docker compose up -d
 # Dashboard: http://localhost:8010/app</pre>
@@ -1064,8 +1103,8 @@ docker compose up -d
           <div class="feat-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2"/></svg>
           </div>
-          <h3>6. Multi-Tenant Postgres &amp; Audit Chain</h3>
-          <p>Strict workspace isolation with PostgreSQL 16 (<code class="inline">psycopg</code> v3 + <code class="inline">LISTEN/NOTIFY</code>) or SQLite WAL, scrypt password hashing, RBAC, and tamper-evident per-tenant HMAC-SHA256 audit chains.</p>
+          <h3>6. Workspace Isolation &amp; Audit Chain</h3>
+          <p>Every query is scoped to one workspace. Runs on SQLite, or PostgreSQL 16 when you set <code class="inline">DATABASE_URL</code>. Role-based access, scrypt password hashing, and an HMAC-SHA256 audit chain per workspace that shows if a record was edited.</p>
         </div>
       </div>
     </div>
@@ -1096,7 +1135,7 @@ docker compose up -d
 
         <div class="card price-card hl">
           <div>
-            <span class="price-tag">Most Popular</span>
+            <span class="price-tag">Recommended</span>
             <h3>Managed Cloud Pro</h3>
             <div class="price">$29<span>/mo</span></div>
             <div style="font-size:12.5px;color:var(--subtle);">Per workspace</div>
@@ -1137,7 +1176,7 @@ docker compose up -d
               <li>Direct engineering Slack channel</li>
             </ul>
           </div>
-          <a href="/app" class="pill-btn pill-outline" style="margin-top:22px;width:100%;padding:10px 16px;font-size:13.5px;">Get in touch</a>
+          <a href="https://github.com/tigerwolf1/f44-mcp-gate/issues/new" target="_blank" rel="noopener" class="pill-btn pill-outline" style="margin-top:22px;width:100%;padding:10px 16px;font-size:13.5px;">Get in touch on GitHub</a>
         </div>
       </div>
     </div>
@@ -1145,7 +1184,7 @@ docker compose up -d
 
   <footer>
     <div class="footer-inner">
-      <div><strong>F-44 MCP Gate v3.1</strong> &middot; Apache-2.0 Open Core &middot; <code class="inline">agenticaiproxy.com</code></div>
+      <div><strong>F-44 MCP Gate v3.2</strong> &middot; Apache-2.0 Open Core &middot; <code class="inline">agenticaiproxy.com</code></div>
       <div class="footer-links">
         <a href="/app">Dashboard</a>
         <a href="https://github.com/tigerwolf1/f44-mcp-gate" target="_blank" rel="noopener">GitHub</a>
@@ -1159,11 +1198,11 @@ docker compose up -d
 
   <!-- 13s F-44 Stealth Bomber Film Lightbox Modal -->
   <div id="reel-modal" class="reel-modal hidden" role="dialog" aria-modal="true" aria-label="F-44 13-second stealth interceptor film">
-    <div class="reel-backdrop" onclick="closeReelModal()"></div>
+    <div class="reel-backdrop" data-act="closeReelModal"></div>
     <div class="reel-dialog">
       <div class="reel-bar">
         <span>F-44 STEALTH INTERCEPTOR &middot; 13s FILM</span>
-        <button type="button" class="reel-close" onclick="closeReelModal()" aria-label="Close video">Close &times;</button>
+        <button type="button" class="reel-close" data-act="closeReelModal" aria-label="Close video">Close &times;</button>
       </div>
       <video id="reel-video" class="reel-video" controls playsinline preload="none" poster="/v1/assets/og-card.jpg">
         <source src="/v1/assets/f44-reel.mp4" type="video/mp4" />
@@ -1188,8 +1227,19 @@ docker compose up -d
     if (modal) modal.classList.add('hidden');
   }
   document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape') closeReelModal();
+    if (ev.key === 'Escape') { closeReelModal(); setNav(false); }
   });
+  const ACTIONS = { closeReelModal, copyActiveCfg, decideDemo, jumpDemo, openReelModal, runDemo, showCfg, toggleNav };
+  document.addEventListener('click', (ev) => {
+    const el = ev.target.closest('[data-act]');
+    if (el && Object.prototype.hasOwnProperty.call(ACTIONS, el.dataset.act)) ACTIONS[el.dataset.act](el.dataset.a1, el);
+    if (ev.target.closest('.nav-links a')) setNav(false);
+  });
+  function setNav(open) {
+    document.querySelector('.topbar').classList.toggle('open', open);
+    document.getElementById('nav-toggle').setAttribute('aria-expanded', String(open));
+  }
+  function toggleNav() { setNav(!document.querySelector('.topbar').classList.contains('open')); }
   let activeApprovalId = null;
   let activeCfgId = 'claude';
 
@@ -1220,7 +1270,7 @@ docker compose up -d
     });
   }
 
-  async function copyActiveCfg(btn) {
+  async function copyActiveCfg(_, btn) {
     const txt = document.getElementById('cfg-' + activeCfgId).textContent;
     await navigator.clipboard.writeText(txt).catch(() => {});
     const old = btn.textContent;
@@ -1249,6 +1299,7 @@ docker compose up -d
         body: JSON.stringify({ scenario })
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
       if (data.mode === 'pending_approval') {
         activeApprovalId = data.approval.id;
         document.getElementById('ds-tool').textContent = data.approval.tool_name;
@@ -1280,6 +1331,7 @@ docker compose up -d
       const data = await res.json();
       slack.classList.add('hidden');
       activeApprovalId = null;
+      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
       out.textContent = JSON.stringify(data, null, 2);
     } catch (e) {
       out.textContent = 'Error: ' + e.message;

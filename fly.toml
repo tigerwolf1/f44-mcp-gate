@@ -8,7 +8,8 @@ primary_region = "sin"
   PORT = "8010"
   F44_SQLITE_PATH = "/app/data/f44_v3.sqlite3"
   F44_ALLOW_SIGNUP = "1"
-  ENABLE_OPENAPI_DOCS = "1"
+  ENABLE_OPENAPI_DOCS = "0"
+  F44_PUBLIC_BASE_URL = "https://agenticaiproxy.com"
 
 [mounts]
   source = "f44_data"

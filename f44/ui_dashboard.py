@@ -272,14 +272,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <span class="brand-sep">|</span>
           <span style="font-weight:500;">Agentic AI Proxy</span>
         </a>
-        <span class="badge">v3.1 Open-Core</span>
-        <span id="db-badge" class="badge">db: loading</span>
+        <span class="badge">v3.2 Open-Core</span>
       </div>
       <div id="header-auth" class="row-actions hidden">
         <span id="tenant-pill" class="badge ok"></span>
         <span id="role-pill" class="badge"></span>
-        <button id="kill-toggle-btn" class="btn btn-danger btn-sm" onclick="toggleKillSwitch()">Kill Switch</button>
-        <button class="btn btn-sm" onclick="logout()">Sign Out</button>
+        <button id="kill-toggle-btn" class="btn btn-danger btn-sm" data-act="toggleKillSwitch">Kill Switch</button>
+        <button class="btn btn-sm" data-act="logout">Sign Out</button>
       </div>
     </header>
   </div>
@@ -300,7 +299,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <label>Password</label>
           <input id="login-password" type="password" placeholder="Min 10 characters" />
           <div style="margin-top:16px;">
-            <button class="btn btn-primary" onclick="doLogin()">Sign In</button>
+            <button class="btn btn-primary" data-act="doLogin">Sign In</button>
           </div>
         </div>
         <div class="card">
@@ -314,7 +313,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <label>Password (10+ chars)</label>
           <input id="su-password" type="password" placeholder="Strong passphrase" />
           <div style="margin-top:16px;">
-            <button class="btn btn-primary" onclick="doSignup()">Create Workspace</button>
+            <button class="btn btn-primary" data-act="doSignup">Create Workspace</button>
           </div>
         </div>
       </div>
@@ -323,27 +322,27 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <!-- App View -->
     <div id="app-view" class="hidden">
       <div id="kill-banner" class="kill-banner hidden">
-        <div><strong>KILL SWITCH ENGAGED:</strong> All MCP tool calls in this workspace are blocked immediately.</div>
-        <button class="btn btn-sm" onclick="disarmKillSwitch()">Disarm Kill Switch</button>
+        <div id="kill-banner-text"></div>
+        <div id="kill-banner-actions" class="row-actions"></div>
       </div>
 
       <div class="tabs">
-        <button class="tab active" data-tab="approvals" onclick="switchTab('approvals')">Live Approvals</button>
-        <button class="tab" data-tab="servers" onclick="switchTab('servers')">MCP Servers</button>
-        <button class="tab" data-tab="tokens" onclick="switchTab('tokens')">Proxy Tokens</button>
-        <button class="tab" data-tab="policies" onclick="switchTab('policies')">Policies</button>
-        <button class="tab" data-tab="budgets" onclick="switchTab('budgets')">Budgets &amp; Taints</button>
-        <button class="tab" data-tab="slack" onclick="switchTab('slack')">Slack &amp; Webhooks</button>
-        <button class="tab" data-tab="audit" onclick="switchTab('audit')">Audit Chain</button>
-        <button class="tab" data-tab="team" onclick="switchTab('team')">Team &amp; RBAC</button>
-        <button class="tab" data-tab="billing" onclick="switchTab('billing')">Billing</button>
+        <button class="tab active" data-tab="approvals" data-act="switchTab" data-a1="approvals">Live Approvals</button>
+        <button class="tab" data-tab="servers" data-act="switchTab" data-a1="servers">MCP Servers</button>
+        <button class="tab" data-tab="tokens" data-act="switchTab" data-a1="tokens">Proxy Tokens</button>
+        <button class="tab" data-tab="policies" data-act="switchTab" data-a1="policies">Policies</button>
+        <button class="tab" data-tab="budgets" data-act="switchTab" data-a1="budgets">Budgets &amp; Taints</button>
+        <button class="tab" data-tab="slack" data-act="switchTab" data-a1="slack">Slack &amp; Webhooks</button>
+        <button class="tab" data-tab="audit" data-act="switchTab" data-a1="audit">Audit Chain</button>
+        <button class="tab" data-tab="team" data-act="switchTab" data-a1="team">Team &amp; RBAC</button>
+        <button class="tab" data-tab="billing" data-act="switchTab" data-a1="billing">Billing</button>
       </div>
 
       <!-- Approvals Tab -->
       <section id="tab-approvals" class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
           <h2 style="margin:0;">Human-in-the-Loop Approval Queue</h2>
-          <button class="btn btn-sm" onclick="loadApprovals()">Refresh</button>
+          <button class="btn btn-sm" data-act="loadApprovals">Refresh</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -372,7 +371,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <label>Upstream Auth Header (AES-256-GCM encrypted at rest, optional)</label>
             <input id="srv-auth-hdr" placeholder="Bearer your_upstream_secret" />
             <div style="margin-top:14px;">
-              <button class="btn btn-primary" onclick="createServer()">Add MCP Server</button>
+              <button class="btn btn-primary" data-act="createServer">Add MCP Server</button>
             </div>
           </div>
           <div class="card">
@@ -405,7 +404,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <label>Rate Limit (req / min)</label>
             <input id="tok-rl" type="number" value="120" />
             <div style="margin-top:14px;">
-              <button class="btn btn-primary" onclick="createToken()">Mint Token</button>
+              <button class="btn btn-primary" data-act="createToken">Mint Token</button>
             </div>
             <div id="new-token-box" class="hidden" style="margin-top:12px;">
               <div class="badge warn">Copy now — shown once (only SHA-256 stored)</div>
@@ -459,7 +458,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <label>Approval Timeout (seconds)</label>
             <input id="pol-timeout" type="number" value="180" />
             <div style="margin-top:14px;">
-              <button class="btn btn-primary" onclick="createPolicy()">Add Rule</button>
+              <button class="btn btn-primary" data-act="createPolicy">Add Rule</button>
             </div>
           </div>
           <div class="card">
@@ -496,7 +495,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <option value="DENY">DENY (-32010 BUDGET_LIMIT_EXCEEDED)</option>
             </select>
             <div style="margin-top:14px;">
-              <button class="btn btn-primary" onclick="createBudget()">Add Budget Cap</button>
+              <button class="btn btn-primary" data-act="createBudget">Add Budget Cap</button>
             </div>
           </div>
           <div class="card">
@@ -512,7 +511,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
             <h2 style="margin:0;">Lethal-Trifecta Session Taints</h2>
-            <button class="btn btn-sm" onclick="loadTaints()">Refresh</button>
+            <button class="btn btn-sm" data-act="loadTaints">Refresh</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -529,7 +528,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="card">
             <h2>Connect Slack or Signed Webhook</h2>
             <label>Channel Type</label>
-            <select id="chn-type" onchange="renderChannelFields()">
+            <select id="chn-type" data-change="renderChannelFields">
               <option value="slack_bot">Slack Bot (recommended — in-place button updates)</option>
               <option value="slack_webhook">Slack Incoming Webhook</option>
               <option value="webhook">Generic Signed Webhook (HMAC-SHA256)</option>
@@ -547,6 +546,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div id="chn-fields-slack_webhook" class="hidden">
               <label>Slack Webhook URL</label>
               <input id="chn-slack-wh" placeholder="https://hooks.slack.com/services/..." />
+              <label>Slack Signing Secret (needed for Approve/Deny buttons; without it the message only links here)</label>
+              <input id="chn-slack-wh-secret" type="password" placeholder="..." />
             </div>
             <div id="chn-fields-webhook" class="hidden">
               <label>Webhook HTTPS URL</label>
@@ -555,7 +556,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <input id="chn-wh-secret" type="password" placeholder="whsec_..." />
             </div>
             <div style="margin-top:14px;">
-              <button class="btn btn-primary" onclick="createChannel()">Save Channel (Encrypted)</button>
+              <button class="btn btn-primary" data-act="createChannel">Save Channel (Encrypted)</button>
             </div>
             <pre id="slack-endpoints-hint" style="margin-top:12px;"></pre>
           </div>
@@ -577,7 +578,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <h2 style="margin:0;">Tamper-Evident Per-Tenant Audit Chain</h2>
           <div class="row-actions">
             <span id="audit-verify-badge" class="badge">Unverified</span>
-            <button class="btn btn-sm" onclick="verifyAudit()">Verify Chain</button>
+            <button class="btn btn-sm" data-act="verifyAudit">Verify Chain</button>
             <a class="btn btn-sm" href="/api/v1/audit/export?format=csv">Export CSV</a>
             <a class="btn btn-sm" href="/api/v1/audit/export?format=json">Export JSON</a>
           </div>
@@ -609,14 +610,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <option value="owner">owner</option>
             </select>
             <div style="margin-top:14px;">
-              <button class="btn btn-primary" onclick="addMember()">Add Member</button>
+              <button class="btn btn-primary" data-act="addMember">Add Member</button>
             </div>
           </div>
           <div class="card">
             <h2>Workspace Members</h2>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead>
+                <thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead>
                 <tbody id="team-body"></tbody>
               </table>
             </div>
@@ -637,8 +638,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               </div>
             </div>
             <div class="row-actions">
-              <button class="btn btn-sm" onclick="loadBilling()">Refresh</button>
-              <button id="bill-portal-btn" class="btn btn-sm hidden" onclick="openBillingPortal()">Manage Subscription</button>
+              <button class="btn btn-sm" data-act="loadBilling">Refresh</button>
+              <button id="bill-portal-btn" class="btn btn-sm hidden" data-act="openBillingPortal">Manage Subscription</button>
             </div>
           </div>
           <div id="bill-note" style="font-size:13px;color:var(--muted);margin-top:12px;"></div>
@@ -652,7 +653,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   let state = { session: null, servers: [], currentPinnedServerId: null };
 
   function esc(v) {
-    return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
   function notify(msg, isErr=false) {
     const el = document.getElementById('global-msg');
@@ -673,10 +674,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   async function init() {
-    try {
-      const h = await api('/api/v1/health');
-      document.getElementById('db-badge').textContent = 'db: ' + h.database_backend;
-    } catch (_) {}
     document.getElementById('slack-endpoints-hint').textContent =
       'Slack Interactivity URL: ' + location.origin + '/webhooks/slack/interactive\n' +
       'Slack Slash Command (/f44-kill): ' + location.origin + '/webhooks/slack/command';
@@ -694,6 +691,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         switchTab('billing');
       }
     } catch (_) {
+      if (state.session) return; // signed in while this check was still running
       document.getElementById('auth-view').classList.remove('hidden');
       document.getElementById('app-view').classList.add('hidden');
       document.getElementById('header-auth').classList.add('hidden');
@@ -707,14 +705,24 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('header-auth').classList.remove('hidden');
     document.getElementById('tenant-pill').textContent = me.tenant_slug;
     document.getElementById('role-pill').textContent = 'role: ' + me.role;
-    updateKillUI(!!me.kill_switch_active);
     refreshAll();
   }
 
-  function updateKillUI(active) {
-    document.getElementById('kill-banner').classList.toggle('hidden', !active);
-    const btn = document.getElementById('kill-toggle-btn');
-    btn.textContent = active ? 'Disarm Kill Switch' : 'Engage Kill Switch';
+  // There are two kinds of lock: the whole workspace, and one server (set by "Deny + Kill").
+  // Each is shown and released separately, so nothing is unlocked that the user did not choose.
+  async function loadKill() {
+    const k = await api('/api/v1/kill-switch');
+    state.workspaceKilled = k.kill_switch_active;
+    const servers = k.killed_servers || [];
+    document.getElementById('kill-banner').classList.toggle('hidden', !k.kill_switch_active && !servers.length);
+    document.getElementById('kill-banner-text').innerHTML = '<strong>KILL SWITCH ENGAGED:</strong> ' + [
+      k.kill_switch_active ? 'every MCP call in this workspace is blocked.' : '',
+      servers.length ? 'Calls are blocked on: ' + servers.map(s => '<code>' + esc(s.slug) + '</code>').join(', ') + '.' : '',
+    ].join(' ');
+    document.getElementById('kill-banner-actions').innerHTML =
+      (k.kill_switch_active ? '<button class="btn btn-sm" data-act="disarmKillSwitch">Unlock workspace</button>' : '') +
+      servers.map(s => `<button class="btn btn-sm" data-act="disarmServer" data-a1="${esc(s.id)}">Unlock ${esc(s.slug)}</button>`).join('');
+    document.getElementById('kill-toggle-btn').textContent = k.kill_switch_active ? 'Unlock workspace' : 'Engage Kill Switch';
   }
 
   async function doLogin() {
@@ -759,7 +767,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   async function refreshAll() {
-    await Promise.all([loadApprovals(), loadServers(), loadTokens(), loadPolicies(), loadBudgets(), loadTaints(), loadChannels(), loadAudit(), loadTeam(), loadBilling()]);
+    await Promise.all([loadKill(), loadApprovals(), loadServers(), loadTokens(), loadPolicies(), loadBudgets(), loadTaints(), loadChannels(), loadAudit(), loadTeam(), loadBilling()]);
   }
 
   async function loadBudgets() {
@@ -769,7 +777,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <td><code>${esc(b.tool_pattern)} / ${esc(b.arg_path)}</code></td>
       <td>${esc(b.max_cumulative_value)} / ${esc(b.window_seconds)}s</td>
       <td><span class="badge ${b.action==='DENY'?'danger':'warn'}">${esc(b.action)}</span></td>
-      <td><button class="btn btn-sm" onclick="deleteBudget('${esc(b.id)}')">Delete</button></td>
+      <td><button class="btn btn-sm" data-act="deleteBudget" data-a1="${esc(b.id)}">Delete</button></td>
     </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);">No budget caps configured.</td></tr>';
   }
 
@@ -804,7 +812,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <td><code>${esc(t.session_key)}</code></td>
       <td><span class="badge ${t.taint_level==='INJECTION_DETECTED'?'danger':'warn'}">${esc(t.taint_level)}</span></td>
       <td>${esc((t.sources||[]).join(', '))}</td>
-      <td><button class="btn btn-sm" onclick="clearTaint('${esc(t.session_key)}')">Clear</button></td>
+      <td><button class="btn btn-sm" data-act="clearTaint" data-a1="${esc(t.session_key)}">Clear</button></td>
     </tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted);">All sessions clean.</td></tr>';
   }
 
@@ -827,9 +835,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       const cls = a.status === 'PENDING' ? 'warn' : (a.status === 'CONSUMED' || a.status === 'APPROVED' ? 'ok' : 'danger');
       const btns = a.status === 'PENDING'
         ? `<div class="row-actions">
-             <button class="btn btn-primary btn-sm" onclick="decide('${esc(a.id)}','APPROVE')">Approve Once</button>
-             <button class="btn btn-sm" onclick="decide('${esc(a.id)}','DENY')">Deny</button>
-             <button class="btn btn-danger btn-sm" onclick="decide('${esc(a.id)}','DENY_KILL')">Deny + Kill</button>
+             <button class="btn btn-primary btn-sm" data-act="decide" data-a1="${esc(a.id)}" data-a2="APPROVE">Approve Once</button>
+             <button class="btn btn-sm" data-act="decide" data-a1="${esc(a.id)}" data-a2="DENY">Deny</button>
+             <button class="btn btn-danger btn-sm" data-act="decide" data-a1="${esc(a.id)}" data-a2="DENY_KILL">Deny + Kill</button>
            </div>`
         : '<span style="color:var(--muted);">—</span>';
       return `<tr>
@@ -850,32 +858,25 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         body: JSON.stringify({ decision })
       });
       notify('Decision recorded: ' + decision);
-      if (decision === 'DENY_KILL') updateKillUI(true);
-      loadApprovals(); loadAudit();
+      loadApprovals(); loadAudit(); loadKill();
     } catch (e) { notify(e.message, true); }
   }
 
-  async function toggleKillSwitch() {
-    const active = state.session && state.session.kill_switch_active;
+  async function setKill(body, doneMsg) {
     try {
-      const res = await api('/api/v1/kill-switch', {
-        method: 'POST',
-        body: JSON.stringify({ active: !active, reason: active ? '' : 'Manual toggle from dashboard' })
-      });
-      state.session.kill_switch_active = res.kill_switch_active;
-      updateKillUI(res.kill_switch_active);
-      notify(res.kill_switch_active ? 'KILL SWITCH ENGAGED.' : 'Kill switch disarmed.');
+      const res = await api('/api/v1/kill-switch', { method: 'POST', body: JSON.stringify(body) });
+      const left = (res.killed_servers || []).map(s => s.slug);
+      notify(doneMsg + (left.length ? ' Still locked: ' + left.join(', ') + '.' : ''));
+      loadKill();
     } catch (e) { notify(e.message, true); }
   }
-
-  async function disarmKillSwitch() {
-    try {
-      await api('/api/v1/kill-switch', { method: 'POST', body: JSON.stringify({ active: false }) });
-      state.session.kill_switch_active = false;
-      updateKillUI(false);
-      notify('Kill switch disarmed.');
-    } catch (e) { notify(e.message, true); }
+  function toggleKillSwitch() {
+    return state.workspaceKilled
+      ? disarmKillSwitch()
+      : setKill({ active: true, reason: 'Manual toggle from dashboard' }, 'KILL SWITCH ENGAGED.');
   }
+  function disarmKillSwitch() { return setKill({ active: false }, 'Workspace unlocked.'); }
+  function disarmServer(id) { return setKill({ active: false, server_id: id }, 'Server unlocked.'); }
 
   async function loadServers() {
     const data = await api('/api/v1/servers');
@@ -897,8 +898,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div style="font-size:12px;color:var(--muted);margin-top:4px;">Drop-in URL:</div>
         <pre>${esc(s.proxy_url)}</pre>
         <div class="row-actions">
-          <button class="btn btn-sm" onclick="loadPinned('${esc(s.id)}')">Inspect Tool Pins</button>
-          <button class="btn btn-sm" onclick="deleteServer('${esc(s.id)}')">Delete</button>
+          <button class="btn btn-sm" data-act="loadPinned" data-a1="${esc(s.id)}">Inspect Tool Pins</button>
+          <button class="btn btn-sm" data-act="deleteServer" data-a1="${esc(s.id)}">Delete</button>
         </div>
       </div>`).join('');
   }
@@ -938,7 +939,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     tb.innerHTML = data.tools.map(t => {
       const cls = t.status === 'PINNED' ? 'ok' : 'danger';
       const btn = t.status !== 'PINNED'
-        ? `<button class="btn btn-sm" onclick="repinTool('${esc(serverId)}','${esc(t.tool_name)}')">Approve &amp; Re-pin</button>`
+        ? `<button class="btn btn-sm" data-act="repinTool" data-a1="${esc(serverId)}" data-a2="${esc(t.tool_name)}">Approve &amp; Re-pin</button>`
         : '<span style="color:var(--muted);">Verified</span>';
       return `<tr>
         <td><code>${esc(t.tool_name)}</code></td>
@@ -966,7 +967,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <td><code>${esc(t.token_prefix)}</code></td>
       <td>${esc((t.allowed_tools||[]).join(', ') || '*')}</td>
       <td><span class="badge ${t.revoked_at ? 'danger' : 'ok'}">${t.revoked_at ? 'REVOKED' : 'ACTIVE'}</span></td>
-      <td>${t.revoked_at ? '' : `<button class="btn btn-sm" onclick="revokeToken('${esc(t.id)}')">Revoke</button>`}</td>
+      <td>${t.revoked_at ? '' : `<button class="btn btn-sm" data-act="revokeToken" data-a1="${esc(t.id)}">Revoke</button>`}</td>
     </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);">No tokens yet.</td></tr>';
   }
 
@@ -1002,7 +1003,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <td>${esc(r.name)}</td>
         <td><code>${esc(r.tool_pattern)}</code></td>
         <td><span class="badge ${cls}">${esc(r.action)}</span></td>
-        <td><button class="btn btn-sm" onclick="deletePolicy('${esc(r.id)}')">Delete</button></td>
+        <td><button class="btn btn-sm" data-act="deletePolicy" data-a1="${esc(r.id)}">Delete</button></td>
       </tr>`;
     }).join('') || '<tr><td colspan="5" style="color:var(--muted);">No rules yet.</td></tr>';
   }
@@ -1049,7 +1050,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <td>${esc(c.name)}</td>
       <td><code>${esc(c.channel_type)}</code></td>
       <td><span class="badge ok">${c.enabled ? 'ENABLED' : 'OFF'}</span></td>
-      <td><button class="btn btn-sm" onclick="deleteChannel('${esc(c.id)}')">Delete</button></td>
+      <td><button class="btn btn-sm" data-act="deleteChannel" data-a1="${esc(c.id)}">Delete</button></td>
     </tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted);">No channels connected yet.</td></tr>';
   }
 
@@ -1064,7 +1065,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           signing_secret: document.getElementById('chn-signing-secret').value.trim(),
         };
       } else if (t === 'slack_webhook') {
-        cfg = { webhook_url: document.getElementById('chn-slack-wh').value.trim() };
+        cfg = {
+          webhook_url: document.getElementById('chn-slack-wh').value.trim(),
+          signing_secret: document.getElementById('chn-slack-wh-secret').value.trim(),
+        };
       } else {
         cfg = {
           url: document.getElementById('chn-wh-url').value.trim(),
@@ -1112,7 +1116,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     const data = await api('/api/v1/members');
     document.getElementById('team-body').innerHTML = (data.members || []).map(m => `<tr>
       <td>${esc(m.display_name)}</td><td>${esc(m.email)}</td><td><span class="badge">${esc(m.role)}</span></td>
+      <td><button class="btn btn-sm" data-act="removeMember" data-a1="${esc(m.user_id)}" data-a2="${esc(m.email)}">Remove</button></td>
     </tr>`).join('');
+  }
+
+  async function removeMember(id, email) {
+    if (!confirm('Remove ' + email + ' from this workspace? They are signed out immediately.')) return;
+    try {
+      await api('/api/v1/members/' + encodeURIComponent(id), { method: 'DELETE' });
+      notify(email + ' removed.');
+      loadTeam();
+    } catch (e) { notify(e.message, true); }
   }
 
   async function addMember() {
@@ -1170,7 +1184,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         if (isCurrent) {
           actionHtml = '<span class="badge ok">Current Plan</span>';
         } else if (p.checkout_ready) {
-          actionHtml = `<button class="btn btn-primary" onclick="startCheckout('${esc(p.id)}')">Upgrade to ${esc(p.name)}</button>`;
+          actionHtml = `<button class="btn btn-primary" data-act="startCheckout" data-a1="${esc(p.id)}">Upgrade to ${esc(p.name)}</button>`;
         } else {
           actionHtml = '<span class="badge warn">Stripe key not configured</span>';
         }
@@ -1180,7 +1194,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <h2 style="margin:0;">${esc(p.name)}</h2>
               <div style="font-size:22px;font-weight:800;margin:6px 0;">$${esc(p.price_monthly_usd)} <span style="font-size:13px;font-weight:500;color:var(--muted);">USD / mo</span></div>
             </div>
-            ${p.highlighted ? '<span class="badge warn">Popular</span>' : ''}
+            ${p.highlighted ? '<span class="badge warn">Recommended</span>' : ''}
           </div>
           <p style="font-size:13px;color:var(--muted);margin:6px 0 10px;">${esc(p.summary)}</p>
           <ul style="padding-left:18px;margin:0 0 14px;font-size:13px;color:var(--text);">${feats}</ul>
@@ -1216,6 +1230,26 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       }
     } catch (e) { notify(e.message, true); }
   }
+
+  // One listener instead of inline click attributes, so the page's CSP can refuse inline handlers.
+  // Arguments are read from data-a1/data-a2 as plain text and are never parsed as code.
+  const ACTIONS = { addMember, clearTaint, createBudget, createChannel, createPolicy, createServer, createToken, decide, deleteBudget, deleteChannel, deletePolicy, deleteServer, disarmKillSwitch, doLogin, doSignup, loadApprovals, loadBilling, loadPinned, loadTaints, logout, openBillingPortal, renderChannelFields, repinTool, revokeToken, startCheckout, switchTab, toggleKillSwitch, verifyAudit, disarmServer, removeMember };
+  function runAction(name, el) {
+    if (Object.prototype.hasOwnProperty.call(ACTIONS, name)) ACTIONS[name](...['a1', 'a2'].filter(k => k in el.dataset).map(k => el.dataset[k]));
+  }
+  document.addEventListener('click', ev => {
+    const el = ev.target.closest('[data-act]');
+    if (el) runAction(el.dataset.act, el);
+  });
+  document.addEventListener('change', ev => {
+    const el = ev.target.closest('[data-change]');
+    if (el) runAction(el.dataset.change, el);
+  });
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    if (ev.target.id === 'login-password') doLogin();
+    if (ev.target.id === 'su-password') doSignup();
+  });
 
   init();
 </script>

@@ -196,6 +196,21 @@ class ApprovalCoordinator:
                 if self.metrics:
                     self.metrics.inc_approval("DENIED")
                 return "DENIED", current
+        except asyncio.CancelledError:
+            # The agent hung up. Close the request so a later click cannot approve a call nobody is waiting for.
+            expired = self.db.expire_pending_approval(tenant_id, approval_id, decided_by="system:client_disconnected")
+            if expired is not None:
+                self._spawn(
+                    update_slack_approval_message(
+                        db=self.db,
+                        vault=self.vault,
+                        approval=expired,
+                        resolution_label="Expired (agent disconnected)",
+                        actor="system:client_disconnected",
+                        http_client=self._http_client,
+                    )
+                )
+            raise
         finally:
             self._events.pop(approval_id, None)
 
@@ -294,9 +309,16 @@ class ApprovalCoordinator:
         tenant_id: str,
         server_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        return self.db.set_kill_switch(
+        """
+        Clears ONE lock: the named server's, or the workspace-wide one when `server_id` is None.
+        "Deny & Kill Switch" locks the single server, so a workspace disarm does not release it.
+        `killed_servers` lists every server that is still locked afterwards, so callers can say so.
+        """
+        state = self.db.set_kill_switch(
             tenant_id=tenant_id,
             active=False,
             reason="",
             server_id=server_id,
         )
+        state["killed_servers"] = self.db.list_killed_servers(tenant_id)
+        return state

@@ -1,4 +1,4 @@
-# F-44 MCP Gate v3.1 (Apache-2.0 Open Core)
+# F-44 MCP Gate v3.2 (Apache-2.0 Open Core)
 
 **Transparent drop-in reverse proxy, Human-in-the-Loop Slack approval gate, and runtime integrity firewall for the Model Context Protocol (MCP).**
 
@@ -40,7 +40,7 @@ docker compose up -d
 - Landing page & live demo: `http://localhost:8010/`
 - Workspace dashboard: `http://localhost:8010/app`
 - Health check: `http://localhost:8010/api/v1/health`
-- Prometheus metrics: `http://localhost:8010/metrics`
+- Prometheus metrics: `http://localhost:8010/metrics` (404 until you set `F44_METRICS_TOKEN`)
 
 ---
 
@@ -69,6 +69,12 @@ claude mcp add --transport http prod-db \
 See the copy-paste tabs on `/` or inside `/app` → **MCP Servers** (`client_configs`).
 
 ---
+
+## Running behind a proxy or load balancer
+
+- Set `F44_PUBLIC_BASE_URL` to your public origin. Links in Slack messages, webhooks and client configs use it.
+- Approval holds can be longer than a proxy's idle timeout. After 5 seconds F-44 switches the reply to an event stream and sends a keep-alive every 15 seconds, so the proxy must not buffer `text/event-stream`.
+- If the agent disconnects while waiting, the approval is cancelled and cannot be approved later.
 
 ## Running Tests
 

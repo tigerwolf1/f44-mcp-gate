@@ -894,8 +894,13 @@ class TestF44PlatformV3(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim_taint["effective_action"], "REQUIRE_APPROVAL")
         self.assertIn("Cap emails", sim_taint["matching_budget_rules"])
 
-        # Metrics endpoint exposes real Prometheus exposition text
+        # Metrics endpoint exposes real Prometheus exposition text once it is switched on
+        import os
+        self.assertEqual((await self.client.get("/metrics")).status_code, 404)
+        os.environ["F44_METRICS_PUBLIC"] = "1"
+        self.addCleanup(os.environ.pop, "F44_METRICS_PUBLIC", None)
         m_resp = await self.client.get("/metrics")
+        os.environ.pop("F44_METRICS_PUBLIC")
         self.assertEqual(m_resp.status_code, 200)
         self.assertIn("f44_mcp_requests_total", m_resp.text)
 
@@ -967,7 +972,8 @@ class TestF44PlatformV3(unittest.IsolatedAsyncioTestCase):
             timeout=10,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        lines = [json.loads(l) for l in proc.stdout.strip().splitlines() if l.strip()]
+        # Replies can arrive in any order, so match them by id like an MCP client does
+        lines = sorted((json.loads(l) for l in proc.stdout.strip().splitlines() if l.strip()), key=lambda m: m["id"])
         self.assertEqual(len(lines), 3, proc.stdout)
         # 1. Poisoned tool hidden
         self.assertEqual([t["name"] for t in lines[0]["result"]["tools"]], ["read_file"])
@@ -1087,7 +1093,7 @@ class TestF44PlatformV3(unittest.IsolatedAsyncioTestCase):
             }
             with unittest.mock.patch.dict("os.environ", env_cfg):
                 health = (await b_client.get("/api/v1/health")).json()
-                self.assertEqual(health["stripe_mode"], "test")
+                self.assertEqual(set(health), {"status", "version"})
 
                 st1 = (await b_client.get("/api/v1/billing/status", headers=h_owner)).json()
                 self.assertEqual(st1["stripe_mode"], "test")

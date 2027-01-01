@@ -26,7 +26,7 @@ import httpx
 
 from .crypto import SecretVault, canonical_json_bytes, sign_outbound_webhook
 from .db import Database
-from .security import SsrfBlockedError, assert_safe_upstream_url
+from .security import PinnedIPTransport, SsrfBlockedError, assert_safe_upstream_url
 
 logger = logging.getLogger("f44.slack")
 
@@ -63,12 +63,21 @@ def verify_slack_signature(
     return hmac.compare_digest(expected, str(signature_header).strip())
 
 
+def _mrkdwn(text: Any) -> str:
+    """
+    Escapes text that an agent or MCP server controls, so it cannot close the code block and add its
+    own formatting, links or mentions to the message a human approves from.
+    """
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("`", "\u02cb")
+
+
 def build_approval_slack_blocks(
     *,
     approval: Dict[str, Any],
     tenant_name: str,
     server_slug: str,
     dashboard_url: str = "",
+    interactive: bool = True,
 ) -> List[Dict[str, Any]]:
     approval_id = str(approval["id"])
     tool_name = str(approval["tool_name"])
@@ -87,16 +96,16 @@ def build_approval_slack_blocks(
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": f"Approval Required: {tool_name}",
+                "text": f"Approval Required: {tool_name}"[:150],
                 "emoji": True,
             },
         },
         {
             "type": "section",
             "fields": [
-                {"type": "mrkdwn", "text": f"*Workspace:*\n{tenant_name}"},
+                {"type": "mrkdwn", "text": f"*Workspace:*\n{_mrkdwn(tenant_name)}"},
                 {"type": "mrkdwn", "text": f"*MCP Server:*\n`{server_slug}`"},
-                {"type": "mrkdwn", "text": f"*Matched Rule:*\n{rule_name}"},
+                {"type": "mrkdwn", "text": f"*Matched Rule:*\n{_mrkdwn(rule_name)}"},
                 {"type": "mrkdwn", "text": f"*Expires:*\n{expires_utc}"},
             ],
         },
@@ -104,7 +113,7 @@ def build_approval_slack_blocks(
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"*Redacted Arguments* (`args_sha256: {args_sha}…`)\n```{args_preview}```",
+                "text": f"*Redacted Arguments* (`args_sha256: {args_sha}…`)\n```{_mrkdwn(args_preview)}```",
             },
         },
         {
@@ -135,6 +144,9 @@ def build_approval_slack_blocks(
             ],
         },
     ]
+    if not interactive:
+        # Without the app's signing secret a button click cannot be verified, so do not show buttons.
+        blocks = [b for b in blocks if b["type"] != "actions"]
     if dashboard_url:
         blocks.append(
             {
@@ -164,7 +176,7 @@ def build_resolved_slack_blocks(
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": f"{resolution_label}: {tool_name}",
+                "text": f"{resolution_label}: {tool_name}"[:150],
                 "emoji": True,
             },
         },
@@ -174,7 +186,7 @@ def build_resolved_slack_blocks(
                 "type": "mrkdwn",
                 "text": (
                     f"*Decision:* {resolution_label}\n"
-                    f"*Decided By:* `{actor}`\n"
+                    f"*Decided By:* `{_mrkdwn(actor)}`\n"
                     f"*Approval ID:* `{approval_id}` (`args_sha256: {args_sha}…`)"
                 ),
             },
@@ -209,7 +221,7 @@ async def dispatch_approval_notifications(
     )
 
     owns_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=8.0, follow_redirects=False)
+    client = http_client or httpx.AsyncClient(transport=PinnedIPTransport(), timeout=8.0, follow_redirects=False)
     results: List[Dict[str, Any]] = []
     try:
         for ch in channels:
@@ -248,7 +260,16 @@ async def dispatch_approval_notifications(
                     safe_url, _, _ = assert_safe_upstream_url(webhook_url, check_dns=True)
                     resp = await client.post(
                         safe_url,
-                        json={"text": fallback_text, "blocks": blocks},
+                        json={
+                            "text": fallback_text,
+                            "blocks": build_approval_slack_blocks(
+                                approval=approval,
+                                tenant_name=str(tenant["name"]),
+                                server_slug=str(server["slug"]),
+                                dashboard_url=dashboard_url,
+                                interactive=bool(cfg.get("signing_secret")),
+                            ),
+                        },
                     )
                     results.append(
                         {"channel_id": ch["id"], "type": ctype, "ok": 200 <= resp.status_code < 300}

@@ -18,10 +18,16 @@ Defenses enforced on every MCP call (Streamable HTTP 2025-03-26 & Legacy SSE 202
 
 from __future__ import annotations
 
+import asyncio
+import base64
+from collections import OrderedDict
+from dataclasses import dataclass, field
 import fnmatch
 import json
+import math
+import os
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 from fastapi import HTTPException, Request
@@ -38,15 +44,22 @@ from .security import (
     SlidingWindowRateLimiter,
     SsrfBlockedError,
     assert_safe_upstream_url,
+    public_base_url,
     redact_sensitive_data,
 )
+from .sse import SseEventTooLarge, encode_message, iter_sse_events
 from .tool_integrity import (
     compute_tool_schema_hash,
+    pin_matches,
     scan_response_for_indirect_injection,
     scan_tool_for_poisoning,
     scrub_secrets_from_mcp_response,
 )
 
+# Largest upstream JSON body or single SSE event the proxy will buffer for inspection.
+MAX_UPSTREAM_BYTES = int(os.environ.get("F44_MAX_UPSTREAM_BYTES", str(10 * 1024 * 1024)))
+
+ERR_HEADER_MISMATCH = -32020  # defined by MCP 2026-07-28
 ERR_POLICY_DENIED = -32001
 ERR_APPROVAL_DENIED = -32003
 ERR_APPROVAL_TIMED_OUT = -32004
@@ -89,7 +102,35 @@ def _jsonrpc_error(
     return {"jsonrpc": "2.0", "id": rpc_id, "error": err}
 
 
+def _header_mismatch(request: Request, body: Any) -> str:
+    """
+    Policies are applied to the JSON body. If the Mcp-Method / Mcp-Name headers name something else, a
+    server or load balancer that routes on headers could run a different tool, so the call is refused.
+    """
+    method_hdr, name_hdr = request.headers.get("mcp-method"), request.headers.get("mcp-name")
+    if method_hdr is None and name_hdr is None:
+        return ""
+    if not isinstance(body, dict):
+        return "Mcp-Method and Mcp-Name cannot be used with a batch."
+    if method_hdr is not None and method_hdr != str(body.get("method") or ""):
+        return "Mcp-Method does not match the request body."
+    if name_hdr is not None:
+        if name_hdr.startswith("=?base64?") and name_hdr.endswith("?="):
+            try:
+                name_hdr = base64.b64decode(name_hdr[9:-2], validate=True).decode("utf-8")
+            except ValueError:
+                return "Mcp-Name is not valid base64."
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        if name_hdr not in (params.get("name"), params.get("uri"), params.get("taskId")):
+            return "Mcp-Name does not match the request body."
+    return ""
+
+
 def _extract_numeric_arg(arguments: Dict[str, Any], arg_path: str) -> Optional[float]:
+    """
+    Returns the amount to meter, None if the argument is absent, or NaN if it is present but cannot be
+    metered (text, NaN, infinity, or a negative number, which would otherwise refund the budget).
+    """
     if arg_path == "__count__":
         return 1.0
     cur: Any = arguments
@@ -99,9 +140,10 @@ def _extract_numeric_arg(arguments: Dict[str, Any], arg_path: str) -> Optional[f
         else:
             return None
     try:
-        return float(cur)
-    except (TypeError, ValueError):
-        return None
+        amount = float(cur)
+    except (TypeError, ValueError, OverflowError):
+        return math.nan
+    return amount if math.isfinite(amount) and amount >= 0 else math.nan
 
 
 def is_untrusted_reader_tool(tool_name: str) -> bool:
@@ -112,6 +154,20 @@ def is_untrusted_reader_tool(tool_name: str) -> bool:
 def is_read_only_tool(tool_name: str) -> bool:
     lname = tool_name.lower()
     return any(fnmatch.fnmatchcase(lname, pat) for pat in READ_ONLY_TOOL_PATTERNS)
+
+
+@dataclass
+class _UpstreamContext:
+    """What is needed to inspect a message coming back from an upstream server."""
+
+    tenant: Dict[str, Any]
+    server: Dict[str, Any]
+    token_row: Dict[str, Any]
+    session_key: str
+    rules: List[Dict[str, Any]]
+    error_id: Any = None
+    tools_by_id: Dict[str, str] = field(default_factory=dict)
+    is_shared_stream: bool = False
 
 
 class McpReverseProxy:
@@ -134,9 +190,14 @@ class McpReverseProxy:
         self.loop_guard = loop_guard
         self.metrics = metrics
         self._upstream_client = upstream_client
+        self.hold_stream_after_seconds = float(os.environ.get("F44_HOLD_STREAM_AFTER_SECONDS", "5"))
+        self.keepalive_seconds = float(os.environ.get("F44_KEEPALIVE_SECONDS", "15"))
+        self._abandoned: Set["asyncio.Task[Response]"] = set()
+        # Legacy SSE replies arrive on a different connection from the call, so remember recent tool names.
+        self._recent_tools: "OrderedDict[Tuple[str, str], str]" = OrderedDict()
         self._allow_private_override = allow_private_upstreams_override
 
-    def _get_client(self, timeout_s: float = 60.0) -> Tuple[httpx.AsyncClient, bool]:
+    def _get_client(self, timeout_s: "float | httpx.Timeout" = 60.0) -> Tuple[httpx.AsyncClient, bool]:
         if self._upstream_client is not None:
             return self._upstream_client, False
         transport = PinnedIPTransport(
@@ -210,6 +271,11 @@ class McpReverseProxy:
             val = request.headers.get(passthrough)
             if val:
                 hdrs[passthrough] = val
+        # MCP 2026-07-28 repeats the method, tool name and marked arguments in headers.
+        # `_header_mismatch` has already checked method and name against the body the policy was applied to.
+        for name, val in request.headers.items():
+            if name in ("mcp-method", "mcp-name") or name.startswith("mcp-param-"):
+                hdrs[name] = val
         enc = str(server.get("encrypted_headers") or "")
         if enc:
             vaulted = self.vault.decrypt_json(enc, aad=tenant_id)
@@ -296,8 +362,21 @@ class McpReverseProxy:
                         overwrite_hash=True,
                     )
                 elif str(pinned["status"]) == "QUARANTINED":
+                    # Still blocked, but keep the latest definition so an admin reviews what is live now.
+                    self.db.upsert_pinned_tool_schema(
+                        tenant_id=tenant_id,
+                        server_id=str(server["id"]),
+                        tool_name=tool_name,
+                        schema_sha256=str(pinned["schema_sha256"]),
+                        status="QUARANTINED",
+                        findings=json.loads(pinned.get("findings_json") or "[]"),
+                        last_seen_schema=tool,
+                        overwrite_hash=False,
+                    )
                     continue
-                elif str(pinned["schema_sha256"]) != schema_hash:
+                elif not pin_matches(
+                    str(pinned["schema_sha256"]), json.loads(pinned.get("last_seen_schema_json") or "{}"), tool
+                ):
                     if self.metrics:
                         self.metrics.inc_security_block("TOOL_RUG_PULL")
                     self.db.upsert_pinned_tool_schema(
@@ -322,6 +401,20 @@ class McpReverseProxy:
                         reason=f"TOOL_RUG_PULL_DETECTED: expected={str(pinned['schema_sha256'])[:12]} got={schema_hash[:12]}",
                     )
                     continue
+                elif str(pinned["status"]) == "DRIFTED":
+                    continue  # calls to it stay blocked until an admin re-pins, so do not advertise it
+                elif str(pinned["schema_sha256"]) != schema_hash:
+                    # Same tool, pinned with the v3.1 hash: store the new hash.
+                    self.db.upsert_pinned_tool_schema(
+                        tenant_id=tenant_id,
+                        server_id=str(server["id"]),
+                        tool_name=tool_name,
+                        schema_sha256=schema_hash,
+                        status="PINNED",
+                        findings=[],
+                        last_seen_schema=tool,
+                        overwrite_hash=True,
+                    )
 
             safe_tools.append(tool)
 
@@ -531,16 +624,20 @@ class McpReverseProxy:
             if val is None:
                 continue
             cap = float(br["max_cumulative_value"])
-            allowed_bgt, res_id, used_val = self.db.reserve_budget_if_within_limit(
-                tenant_id=tenant_id,
-                server_id=server_id,
-                proxy_token_id=token_id,
-                tool_name=tool_name,
-                arg_path=arg_path,
-                amount=val,
-                max_cumulative_value=cap,
-                window_seconds=int(br["window_seconds"]),
-            )
+            meterable = not math.isnan(val)
+            if meterable:
+                allowed_bgt, res_id, used_val = self.db.reserve_budget_if_within_limit(
+                    tenant_id=tenant_id,
+                    server_id=server_id,
+                    proxy_token_id=token_id,
+                    tool_name=tool_name,
+                    arg_path=arg_path,
+                    amount=val,
+                    max_cumulative_value=cap,
+                    window_seconds=int(br["window_seconds"]),
+                )
+            else:
+                allowed_bgt, res_id, used_val = False, None, 0.0
             if allowed_bgt and res_id:
                 meta["budget_reservation_ids"].append(res_id)
                 continue
@@ -553,6 +650,8 @@ class McpReverseProxy:
             b_msg = (
                 f"BUDGET_LIMIT_EXCEEDED: rule '{br['name']}' "
                 f"(cumulative {used_val + val:.2f} > {cap:.2f} over {br['window_seconds']}s)"
+                if meterable
+                else f"BUDGET_LIMIT_EXCEEDED: rule '{br['name']}' ('{arg_path}' is not a non-negative number, so it cannot be metered)"
             )
             if str(br["action"]).upper() == "DENY":
                 elapsed = (time.perf_counter() - t0) * 1000.0
@@ -576,15 +675,19 @@ class McpReverseProxy:
                         rpc_id,
                         ERR_BUDGET_LIMIT_EXCEEDED,
                         b_msg,
-                        data={"budget_rule": br["name"], "used": used_val, "requested": val, "limit": cap},
+                        data={"budget_rule": br["name"], "used": used_val, "requested": val if meterable else None, "limit": cap},
                     ),
                     meta,
                 )
             if eff_action == "ALLOW":
                 eff_action = "REQUIRE_APPROVAL"
                 eff_rule_id = str(br["id"])
-                eff_rule_name = f"budget:{br['name']} ({used_val + val:.2f}/{cap:.2f})"
+                eff_rule_name = (
+                    f"budget:{br['name']} ({used_val + val:.2f}/{cap:.2f})" if meterable else f"budget:{br['name']} (unmeterable {arg_path})"
+                )
                 eff_reason = b_msg
+            if meterable:
+                # Reached only if a human approves, so the approved amount still counts towards the window.
                 meta["budget_entries"].append((arg_path, val))
 
         # 7. Lethal-Trifecta Session Taint Escalation (checks BOTH session_key AND token-bound taint)
@@ -694,59 +797,121 @@ class McpReverseProxy:
         meta["reason"] = eff_reason
         return None, meta
 
-    def _inspect_and_scrub_response(
-        self,
-        *,
-        tenant_id: str,
-        server: Dict[str, Any],
-        token_id: str,
-        session_key: str,
-        tool_name: str,
-        payload: Dict[str, Any],
-    ) -> Tuple[Dict[str, Any], List[str], List[str]]:
+    def _remember_tool(self, token_id: str, rpc_id: Any, tool_name: str) -> None:
+        self._recent_tools[(token_id, json.dumps(rpc_id))] = tool_name
+        while len(self._recent_tools) > 10000:
+            self._recent_tools.popitem(last=False)
+
+    def _inspect_upstream_message(self, ctx: "_UpstreamContext", msg: Any) -> Tuple[Any, List[str], List[str]]:
         """
-        Applies both Response Secret DLP scrubbing and Indirect Prompt-Injection /
-        Markdown Image Exfil neutralization + Lethal-Trifecta session & token taint recording.
+        Every JSON-RPC message from an upstream server goes through here, whichever transport carried it
+        (JSON body, SSE reply, GET stream, legacy SSE). What a message *is* is decided by its shape, not by
+        the request it claims to answer. Returns `(clean_message, secret_kinds, injection_findings)`.
         """
-        out = payload
+        if isinstance(msg, list):
+            parts = [self._inspect_upstream_message(ctx, m) for m in msg]
+            return (
+                [p[0] for p in parts],
+                sorted({k for p in parts for k in p[1]}),
+                sorted({k for p in parts for k in p[2]}),
+            )
+        server, token_id = ctx.server, str(ctx.token_row["id"])
+        tenant_id = str(ctx.tenant["id"])
+        result = msg.get("result") if isinstance(msg, dict) else None
+        id_key = json.dumps(msg.get("id")) if isinstance(msg, dict) else ""
+        tool_name = ctx.tools_by_id.get(id_key) or (
+            self._recent_tools.get((token_id, id_key), "") if ctx.is_shared_stream else ""
+        )
+        is_tool_list = isinstance(result, dict) and isinstance(result.get("tools"), list)
+        if is_tool_list:
+            msg = self._process_tools_list_result(
+                tenant_id=tenant_id, server=server, token_row=ctx.token_row, rules=ctx.rules, rpc_resp=msg
+            )
+
         dlp_kinds: List[str] = []
         inj_findings: List[str] = []
-
         if bool(server.get("dlp_redact_responses", 1)):
-            out, dlp_kinds = scrub_secrets_from_mcp_response(out)
+            msg, dlp_kinds = scrub_secrets_from_mcp_response(msg)
             if self.metrics:
                 for k in dlp_kinds:
                     self.metrics.inc_dlp_redaction(k)
 
-        if bool(server.get("taint_tracking_enabled", 1)):
-            out, inj_findings = scan_response_for_indirect_injection(out)
+        carries_content = (
+            not isinstance(msg, dict)
+            or bool(tool_name)
+            or "method" in msg
+            or "error" in msg
+            or (isinstance(result, dict) and any(k in result for k in ("content", "contents", "structuredContent")))
+        )
+        if bool(server.get("taint_tracking_enabled", 1)) and carries_content and not is_tool_list:
+            msg, inj_findings = scan_response_for_indirect_injection(msg)
             if inj_findings:
                 if self.metrics:
                     self.metrics.inc_security_block("INDIRECT_INJECTION")
-                src = f"{tool_name}:{','.join(inj_findings)}"
-                # Bind taint to BOTH session_key AND authenticated proxy token so rotating Mcp-Session-Id cannot evade it!
+                # Recorded against the token as well, so changing Mcp-Session-Id does not clear it.
+                for key in (ctx.session_key, f"token:{token_id}"):
+                    self.db.set_session_taint(
+                        tenant_id=tenant_id,
+                        session_key=key,
+                        taint_level="INJECTION_DETECTED",
+                        source=f"{tool_name or 'upstream'}:{','.join(inj_findings)}",
+                    )
+            elif tool_name and is_untrusted_reader_tool(tool_name):
                 self.db.set_session_taint(
                     tenant_id=tenant_id,
-                    session_key=session_key,
-                    taint_level="INJECTION_DETECTED",
-                    source=src,
-                )
-                self.db.set_session_taint(
-                    tenant_id=tenant_id,
-                    session_key=f"token:{token_id}",
-                    taint_level="INJECTION_DETECTED",
-                    source=src,
-                )
-            elif is_untrusted_reader_tool(tool_name):
-                src = f"untrusted_reader:{tool_name}"
-                self.db.set_session_taint(
-                    tenant_id=tenant_id,
-                    session_key=session_key,
+                    session_key=ctx.session_key,
                     taint_level="UNTRUSTED_DATA",
-                    source=src,
+                    source=f"untrusted_reader:{tool_name}",
                 )
+        return msg, dlp_kinds, inj_findings
 
-        return out, dlp_kinds, inj_findings
+    async def _relay_sse(
+        self,
+        ctx: "_UpstreamContext",
+        up_resp: httpx.Response,
+        close: Callable[[], Awaitable[None]],
+        endpoint_path: Optional[str] = None,
+    ) -> AsyncIterator[bytes]:
+        """Relays an upstream SSE stream one whole event at a time, inspecting each message."""
+        next_kill_check = 0.0
+        try:
+            async for ev in iter_sse_events(up_resp.aiter_bytes(), MAX_UPSTREAM_BYTES):
+                if time.monotonic() >= next_kill_check:
+                    next_kill_check = time.monotonic() + 1.0
+                    if self._is_killed(ctx.tenant, ctx.server):
+                        yield encode_message(
+                            json.dumps(_jsonrpc_error(ctx.error_id, ERR_KILL_SWITCH_ACTIVE, "KILL_SWITCH_ACTIVE: Stream closed."))
+                        )
+                        return
+                if endpoint_path and ev.event == "endpoint":
+                    query = urlparse(ev.data.strip()).query
+                    yield ev.encode(f"{endpoint_path}?{query}" if query else endpoint_path)
+                    continue
+                if not ev.data_lines:
+                    yield ev.encode()
+                    continue
+                try:
+                    msg: Any = json.loads(ev.data)
+                except ValueError:
+                    msg = None
+                clean, dlp_kinds, inj_findings = self._inspect_upstream_message(ctx, ev.data if msg is None else msg)
+                if dlp_kinds or inj_findings:
+                    self.db.append_audit_log(
+                        vault=self.vault,
+                        tenant_id=str(ctx.tenant["id"]),
+                        server_id=str(ctx.server["id"]),
+                        proxy_token_id=str(ctx.token_row["id"]),
+                        mcp_method="sse/response",
+                        decision="ALLOW_SANITIZED",
+                        reason=f"DLP_REDACTED={','.join(dlp_kinds) or 'none'} | TAINT_INJECTION={','.join(inj_findings) or 'none'}",
+                    )
+                yield ev.encode(str(clean) if msg is None else json.dumps(clean, ensure_ascii=False))
+        except (httpx.HTTPError, SseEventTooLarge) as exc:
+            yield encode_message(
+                json.dumps(_jsonrpc_error(ctx.error_id, ERR_UPSTREAM_ERROR, f"Upstream MCP stream failed: {exc}"))
+            )
+        finally:
+            await close()
 
     def _record_budget_entries(
         self, tenant_id: str, server_id: str, token_id: str, meta: Dict[str, Any]
@@ -771,13 +936,121 @@ class McpReverseProxy:
         server_slug: str,
         upstream_url_override: Optional[str] = None,
     ) -> Response:
+        """
+        Runs the call in a task so that:
+        - a hold longer than `hold_stream_after_seconds` switches to an SSE reply with a comment line every
+          `keepalive_seconds` (if the client accepts SSE). Fly closes connections idle for about 60s and
+          Cloudflare gives up after about 120s without a reply, which is shorter than a 180s approval.
+        - a client that hangs up while waiting cancels the approval, so it cannot be approved afterwards.
+        """
+        await request.body()
+        state: Dict[str, Any] = {"forwarding": False, "close": None}
+        task = asyncio.create_task(
+            self._handle_post(
+                request=request,
+                tenant_slug=tenant_slug,
+                server_slug=server_slug,
+                upstream_url_override=upstream_url_override,
+                state=state,
+            )
+        )
+        accepts_sse = "text/event-stream" in (request.headers.get("accept") or "").lower()
+        stream_at = time.monotonic() + self.hold_stream_after_seconds
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=min(1.0, self.hold_stream_after_seconds))
+                if task.done():
+                    break
+                if await request.is_disconnected():
+                    self._abandon(task, state)
+                    return Response(status_code=499)
+                if accepts_sse and time.monotonic() >= stream_at:
+                    return StreamingResponse(
+                        self._held_stream(task, state),
+                        media_type="text/event-stream",
+                        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+                    )
+        except asyncio.CancelledError:
+            self._abandon(task, state)
+            raise
+        return task.result()
+
+    def _abandon(self, task: "asyncio.Task[Response]", state: Dict[str, Any]) -> None:
+        """The client is gone. Stops the call if it has not been sent upstream; otherwise lets it finish so it is audited."""
+        if not state["forwarding"]:
+            task.cancel()
+        self._abandoned.add(task)
+
+        def _done(t: "asyncio.Task[Response]") -> None:
+            self._abandoned.discard(t)
+            if not t.cancelled() and t.exception() is None and state["close"] is not None:
+                asyncio.ensure_future(state["close"]())
+
+        task.add_done_callback(_done)
+
+    async def _held_stream(self, task: "asyncio.Task[Response]", state: Dict[str, Any]) -> AsyncIterator[bytes]:
+        handed_over = False
+        try:
+            while not task.done():
+                yield b": f44 waiting\n\n"
+                await asyncio.wait({task}, timeout=self.keepalive_seconds)
+            handed_over = True
+            try:
+                resp = task.result()
+            except HTTPException as exc:
+                yield encode_message(json.dumps(_jsonrpc_error(None, ERR_UPSTREAM_ERROR, str(exc.detail))))
+                return
+            if isinstance(resp, StreamingResponse):
+                async for chunk in resp.body_iterator:
+                    yield chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
+            elif resp.body:
+                yield encode_message(bytes(resp.body).decode("utf-8"))
+        finally:
+            if not handed_over:
+                self._abandon(task, state)
+
+    async def _read_capped(self, up_resp: httpx.Response) -> bytes:
+        buf = bytearray()
+        async for chunk in up_resp.aiter_bytes():
+            buf += chunk
+            if len(buf) > MAX_UPSTREAM_BYTES:
+                raise httpx.DecodingError(f"response exceeded {MAX_UPSTREAM_BYTES} bytes")
+        return bytes(buf)
+
+    def _audit_forwarded(
+        self, ctx: "_UpstreamContext", m: Dict[str, Any], *, decision: str = "", extra: str = ""
+    ) -> None:
+        if self.metrics:
+            self.metrics.inc_mcp_request(decision or m["decision"], m["method"])
+        self.db.append_audit_log(
+            vault=self.vault,
+            tenant_id=str(ctx.tenant["id"]),
+            server_id=str(ctx.server["id"]),
+            proxy_token_id=str(ctx.token_row["id"]),
+            mcp_method=m["method"],
+            tool_name=m["tool_name"],
+            args_sha256=m["args_sha256"],
+            decision=decision or m["decision"],
+            reason=m["reason"] + extra,
+            approval_id=m["approval_id"],
+            latency_ms=(time.perf_counter() - m["started_at"]) * 1000.0,
+        )
+
+    async def _handle_post(
+        self,
+        *,
+        request: Request,
+        tenant_slug: str,
+        server_slug: str,
+        upstream_url_override: Optional[str],
+        state: Dict[str, Any],
+    ) -> Response:
         tenant, server, token_row = self._authenticate(
             tenant_slug=tenant_slug,
             server_slug=server_slug,
             authorization=request.headers.get("authorization"),
         )
-        tenant_id = str(tenant["id"])
-        server_id = str(server["id"])
+        tenant_id, server_id, token_id = str(tenant["id"]), str(server["id"]), str(token_row["id"])
         raw_body = await request.body()
         if not raw_body:
             return JSONResponse(
@@ -792,20 +1065,28 @@ class McpReverseProxy:
                 content=_jsonrpc_error(None, -32700, "Parse error: invalid JSON."),
             )
 
+        is_batch = isinstance(body_obj, list)
+        messages: List[Any] = body_obj if is_batch else [body_obj]
+        if not messages:
+            return JSONResponse(status_code=400, content=_jsonrpc_error(None, -32600, "Invalid Request: empty batch."))
+        error_id = None if is_batch or not isinstance(body_obj, dict) else body_obj.get("id")
+
+        mismatch = _header_mismatch(request, body_obj)
+        if mismatch:
+            return JSONResponse(status_code=400, content=_jsonrpc_error(error_id, ERR_HEADER_MISMATCH, mismatch))
+
         target_url = upstream_url_override or str(server["upstream_url"])
         try:
             safe_url = self._validate_upstream(target_url)
         except SsrfBlockedError as exc:
             return JSONResponse(
                 status_code=403,
-                content=_jsonrpc_error(None, ERR_POLICY_DENIED, str(exc)),
+                content=_jsonrpc_error(error_id, ERR_POLICY_DENIED, str(exc)),
             )
 
-        is_batch = isinstance(body_obj, list)
-        messages: List[Any] = body_obj if is_batch else [body_obj]
-        session_key = request.headers.get("mcp-session-id") or str(token_row["id"])
+        session_key = request.headers.get("mcp-session-id") or token_id
         idem_key = request.headers.get("x-idempotency-key")
-        dashboard_url = str(request.base_url).rstrip("/")
+        dashboard_url = public_base_url(request)
 
         blocked_responses: Dict[int, Dict[str, Any]] = {}
         allowed_indices: List[int] = []
@@ -840,220 +1121,200 @@ class McpReverseProxy:
         forward_payload: Any = (
             [messages[i] for i in allowed_indices] if is_batch else messages[allowed_indices[0]]
         )
-        upstream_headers = self._build_upstream_headers(request, tenant_id, server)
-        rules = self.db.list_policy_rules(tenant_id, server_id=server_id)
+        ctx = _UpstreamContext(
+            tenant=tenant,
+            server=server,
+            token_row=token_row,
+            session_key=session_key,
+            rules=self.db.list_policy_rules(tenant_id, server_id=server_id),
+            error_id=error_id,
+        )
+        for idx in allowed_indices:
+            if metas[idx]["method"] == "tools/call" and "id" in messages[idx]:
+                ctx.tools_by_id[json.dumps(messages[idx]["id"])] = metas[idx]["tool_name"]
+                self._remember_tool(token_id, messages[idx]["id"], metas[idx]["tool_name"])
 
         client, owns_client = self._get_client(timeout_s=60.0)
+        upstream_resp: Optional[httpx.Response] = None
+
+        async def _close() -> None:
+            if upstream_resp is not None:
+                await upstream_resp.aclose()
+            if owns_client:
+                await client.aclose()
+
         try:
             req = client.build_request(
                 "POST",
                 safe_url,
-                headers=upstream_headers,
+                headers=self._build_upstream_headers(request, tenant_id, server),
                 content=json.dumps(forward_payload).encode("utf-8"),
             )
+            state["forwarding"] = True
             upstream_resp = await client.send(req, stream=True)
-            ctype = upstream_resp.headers.get("content-type", "").lower()
             resp_headers: Dict[str, str] = {}
             if upstream_resp.headers.get("mcp-session-id"):
                 resp_headers["Mcp-Session-Id"] = upstream_resp.headers["mcp-session-id"]
 
-            if "text/event-stream" in ctype:
-                dlp_enabled = bool(server.get("dlp_redact_responses", 1))
-                taint_enabled = bool(server.get("taint_tracking_enabled", 1))
+            if "text/event-stream" in upstream_resp.headers.get("content-type", "").lower():
                 for idx in allowed_indices:
-                    m = metas[idx]
-                    self._record_budget_entries(tenant_id, server_id, str(token_row["id"]), m)
-                    if self.metrics:
-                        self.metrics.inc_mcp_request(m["decision"], m["method"])
-                    self.db.append_audit_log(
-                        vault=self.vault,
-                        tenant_id=tenant_id,
-                        server_id=server_id,
-                        proxy_token_id=str(token_row["id"]),
-                        mcp_method=m["method"],
-                        tool_name=m["tool_name"],
-                        args_sha256=m["args_sha256"],
-                        decision=m["decision"],
-                        reason=m["reason"],
-                        approval_id=m["approval_id"],
-                        latency_ms=(time.perf_counter() - m["started_at"]) * 1000.0,
-                    )
+                    self._record_budget_entries(tenant_id, server_id, token_id, metas[idx])
+                    self._audit_forwarded(ctx, metas[idx])
+                state["close"] = _close
+                blocked = [encode_message(json.dumps(r)) for r in blocked_responses.values()]
+                relay = self._relay_sse(ctx, upstream_resp, _close)
 
-                async def _sse_gen() -> AsyncIterator[bytes]:
-                    try:
-                        # Line-buffered SSE scanning prevents secrets/injections split across TCP chunks
-                        async for line in upstream_resp.aiter_lines():
-                            txt = line
-                            if dlp_enabled and txt:
-                                txt, kinds = scrub_secrets_from_mcp_response(txt)
-                                if self.metrics:
-                                    for k in kinds:
-                                        self.metrics.inc_dlp_redaction(k)
-                            if taint_enabled and txt:
-                                txt, inj = scan_response_for_indirect_injection(txt)
-                                if inj:
-                                    if self.metrics:
-                                        self.metrics.inc_security_block("INDIRECT_INJECTION")
-                                    src = f"sse:{','.join(inj)}"
-                                    self.db.set_session_taint(
-                                        tenant_id=tenant_id,
-                                        session_key=session_key,
-                                        taint_level="INJECTION_DETECTED",
-                                        source=src,
-                                    )
-                                    self.db.set_session_taint(
-                                        tenant_id=tenant_id,
-                                        session_key=f"token:{token_row['id']}",
-                                        taint_level="INJECTION_DETECTED",
-                                        source=src,
-                                    )
-                            yield (str(txt) + "\n").encode("utf-8")
-                    finally:
-                        await upstream_resp.aclose()
-                        if owns_client:
-                            await client.aclose()
+                async def _with_blocked() -> AsyncIterator[bytes]:
+                    for chunk in blocked:
+                        yield chunk
+                    async for chunk in relay:
+                        yield chunk
 
                 return StreamingResponse(
-                    _sse_gen(),
+                    _with_blocked(),
                     status_code=upstream_resp.status_code,
                     media_type="text/event-stream",
                     headers=resp_headers,
                 )
 
-            raw_up = await upstream_resp.aread()
-            await upstream_resp.aclose()
-            if owns_client:
-                await client.aclose()
-
-            if upstream_resp.status_code == 202 or not raw_up.strip():
-                return Response(status_code=202, headers=resp_headers)
-
-            try:
-                up_json = json.loads(raw_up.decode("utf-8"))
-            except Exception:
-                return JSONResponse(
-                    status_code=502,
-                    content=_jsonrpc_error(
-                        None,
-                        ERR_UPSTREAM_ERROR,
-                        f"Upstream MCP server returned non-JSON HTTP {upstream_resp.status_code}.",
-                    ),
-                )
-
-            if not is_batch:
-                m = metas[0]
-                if m["method"] == "tools/list" and isinstance(up_json, dict):
-                    up_json = self._process_tools_list_result(
-                        tenant_id=tenant_id,
-                        server=server,
-                        token_row=token_row,
-                        rules=rules,
-                        rpc_resp=up_json,
-                    )
-                dlp_kinds: List[str] = []
-                inj_findings: List[str] = []
-                if isinstance(up_json, dict) and m["method"] == "tools/call":
-                    up_json, dlp_kinds, inj_findings = self._inspect_and_scrub_response(
-                        tenant_id=tenant_id,
-                        server=server,
-                        token_id=str(token_row["id"]),
-                        session_key=session_key,
-                        tool_name=m["tool_name"],
-                        payload=up_json,
-                    )
-                    self._record_budget_entries(tenant_id, server_id, str(token_row["id"]), m)
-                reason = m["reason"]
-                if dlp_kinds:
-                    reason += f" | DLP_REDACTED={','.join(dlp_kinds)}"
-                if inj_findings:
-                    reason += f" | TAINT_INJECTION={','.join(inj_findings)}"
-                if self.metrics:
-                    self.metrics.inc_mcp_request(m["decision"], m["method"])
-                self.db.append_audit_log(
-                    vault=self.vault,
-                    tenant_id=tenant_id,
-                    server_id=server_id,
-                    proxy_token_id=str(token_row["id"]),
-                    mcp_method=m["method"],
-                    tool_name=m["tool_name"],
-                    args_sha256=m["args_sha256"],
-                    decision=m["decision"],
-                    reason=reason,
-                    approval_id=m["approval_id"],
-                    latency_ms=(time.perf_counter() - m["started_at"]) * 1000.0,
-                )
-                return JSONResponse(
-                    status_code=upstream_resp.status_code,
-                    content=up_json,
-                    headers=resp_headers,
-                )
-
-            up_list = up_json if isinstance(up_json, list) else [up_json]
-            merged: List[Any] = []
-            up_cursor = 0
-            for idx in range(len(messages)):
-                if idx in blocked_responses:
-                    merged.append(blocked_responses[idx])
-                else:
-                    item_resp = up_list[up_cursor] if up_cursor < len(up_list) else None
-                    up_cursor += 1
-                    m = metas[idx]
-                    dlp_kinds = []
-                    inj_findings = []
-                    if isinstance(item_resp, dict):
-                        if m["method"] == "tools/list":
-                            item_resp = self._process_tools_list_result(
-                                tenant_id=tenant_id,
-                                server=server,
-                                token_row=token_row,
-                                rules=rules,
-                                rpc_resp=item_resp,
-                            )
-                        elif m["method"] == "tools/call":
-                            item_resp, dlp_kinds, inj_findings = self._inspect_and_scrub_response(
-                                tenant_id=tenant_id,
-                                server=server,
-                                token_id=str(token_row["id"]),
-                                session_key=session_key,
-                                tool_name=m["tool_name"],
-                                payload=item_resp,
-                            )
-                            self._record_budget_entries(tenant_id, server_id, str(token_row["id"]), m)
-                    reason = m["reason"]
-                    if dlp_kinds:
-                        reason += f" | DLP_REDACTED={','.join(dlp_kinds)}"
-                    if inj_findings:
-                        reason += f" | TAINT_INJECTION={','.join(inj_findings)}"
-                    if self.metrics:
-                        self.metrics.inc_mcp_request(m["decision"], m["method"])
-                    self.db.append_audit_log(
-                        vault=self.vault,
-                        tenant_id=tenant_id,
-                        server_id=server_id,
-                        proxy_token_id=str(token_row["id"]),
-                        mcp_method=m["method"],
-                        tool_name=m["tool_name"],
-                        args_sha256=m["args_sha256"],
-                        decision=m["decision"],
-                        reason=reason,
-                        approval_id=m["approval_id"],
-                        latency_ms=(time.perf_counter() - m["started_at"]) * 1000.0,
-                    )
-                    if item_resp is not None:
-                        merged.append(item_resp)
-
-            return JSONResponse(status_code=200, content=merged, headers=resp_headers)
-
+            raw_up = await self._read_capped(upstream_resp)
+            await _close()
         except (httpx.HTTPError, SsrfBlockedError) as exc:
+            # The request may have reached the server before the failure, so it is still recorded.
             for idx in allowed_indices:
                 for prev_id in metas[idx].get("budget_reservation_ids") or []:
                     self.db.release_budget_reservation(tenant_id, prev_id)
-            if owns_client:
-                await client.aclose()
+                self._audit_forwarded(ctx, metas[idx], decision="UPSTREAM_ERROR", extra=f" | {type(exc).__name__}")
+            await _close()
             return JSONResponse(
                 status_code=502,
-                content=_jsonrpc_error(None, ERR_UPSTREAM_ERROR, f"Upstream MCP connection failed: {exc}"),
+                content=_jsonrpc_error(error_id, ERR_UPSTREAM_ERROR, f"Upstream MCP connection failed: {exc}"),
             )
+
+        for idx in allowed_indices:
+            self._record_budget_entries(tenant_id, server_id, token_id, metas[idx])
+
+        if upstream_resp.status_code == 202 or not raw_up.strip():
+            for idx in allowed_indices:
+                self._audit_forwarded(ctx, metas[idx])
+            if not blocked_responses:
+                return Response(status_code=202, headers=resp_headers)
+            return JSONResponse(content=list(blocked_responses.values()), headers=resp_headers)
+
+        try:
+            up_json = json.loads(raw_up.decode("utf-8"))
+        except Exception:
+            for idx in allowed_indices:
+                self._audit_forwarded(ctx, metas[idx], decision="UPSTREAM_ERROR", extra=" | NON_JSON_REPLY")
+            return JSONResponse(
+                status_code=502,
+                content=_jsonrpc_error(
+                    error_id,
+                    ERR_UPSTREAM_ERROR,
+                    f"Upstream MCP server returned non-JSON HTTP {upstream_resp.status_code}.",
+                ),
+            )
+
+        # Replies are matched to requests by JSON-RPC id: servers may answer a batch in any order,
+        # and notifications get no reply at all.
+        cleaned: List[Any] = []
+        notes: Dict[str, str] = {}
+        for item in up_json if isinstance(up_json, list) else [up_json]:
+            clean, dlp_kinds, inj_findings = self._inspect_upstream_message(ctx, item)
+            cleaned.append(clean)
+            note = (f" | DLP_REDACTED={','.join(dlp_kinds)}" if dlp_kinds else "") + (
+                f" | TAINT_INJECTION={','.join(inj_findings)}" if inj_findings else ""
+            )
+            if isinstance(item, dict):
+                notes[json.dumps(item.get("id"))] = note
+        for idx in allowed_indices:
+            self._audit_forwarded(ctx, metas[idx], extra=notes.get(json.dumps(messages[idx].get("id")), ""))
+
+        if not is_batch:
+            return JSONResponse(
+                status_code=upstream_resp.status_code,
+                content=cleaned if isinstance(up_json, list) else cleaned[0],
+                headers=resp_headers,
+            )
+        by_id = {json.dumps(c.get("id")): c for c in cleaned if isinstance(c, dict)}
+        merged: List[Any] = []
+        for idx in range(len(messages)):
+            if idx in blocked_responses:
+                merged.append(blocked_responses[idx])
+            elif isinstance(messages[idx], dict) and "id" in messages[idx]:
+                reply = by_id.pop(json.dumps(messages[idx]["id"]), None)
+                if reply is not None:
+                    merged.append(reply)
+        merged.extend(by_id.values())
+        return JSONResponse(status_code=200, content=merged, headers=resp_headers)
+
+    async def _open_stream(
+        self, *, request: Request, tenant_slug: str, server_slug: str, endpoint_path: Optional[str], accept: Optional[str]
+    ) -> Response:
+        """GET streams (server-initiated messages, and every reply on the legacy SSE transport)."""
+        tenant, server, token_row = self._authenticate(
+            tenant_slug=tenant_slug,
+            server_slug=server_slug,
+            authorization=request.headers.get("authorization"),
+        )
+        if self._is_killed(tenant, server):
+            return JSONResponse(
+                status_code=403,
+                content=_jsonrpc_error(None, ERR_KILL_SWITCH_ACTIVE, "KILL_SWITCH_ACTIVE: Emergency kill switch is engaged."),
+            )
+        try:
+            safe_url = self._validate_upstream(str(server["upstream_url"]))
+        except SsrfBlockedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        hdrs = self._build_upstream_headers(request, str(tenant["id"]), server)
+        if accept:
+            hdrs["Accept"] = accept
+        ctx = _UpstreamContext(
+            tenant=tenant,
+            server=server,
+            token_row=token_row,
+            session_key=request.headers.get("mcp-session-id") or str(token_row["id"]),
+            rules=self.db.list_policy_rules(str(tenant["id"]), server_id=str(server["id"])),
+            is_shared_stream=True,
+        )
+        # A quiet stream is normal here, so there is no read timeout.
+        client, owns_client = self._get_client(timeout_s=httpx.Timeout(60.0, read=None))
+        up_resp: Optional[httpx.Response] = None
+
+        async def _close() -> None:
+            if up_resp is not None:
+                await up_resp.aclose()
+            if owns_client:
+                await client.aclose()
+
+        try:
+            up_resp = await client.send(client.build_request("GET", safe_url, headers=hdrs), stream=True)
+            if "text/event-stream" in up_resp.headers.get("content-type", "").lower():
+                return StreamingResponse(
+                    self._relay_sse(ctx, up_resp, _close, endpoint_path),
+                    status_code=up_resp.status_code,
+                    media_type="text/event-stream",
+                )
+            raw = await self._read_capped(up_resp)
+            await _close()
+        except (httpx.HTTPError, SsrfBlockedError) as exc:
+            await _close()
+            return JSONResponse(
+                status_code=502, content=_jsonrpc_error(None, ERR_UPSTREAM_ERROR, f"Upstream MCP connection failed: {exc}")
+            )
+        if not raw.strip():
+            return Response(status_code=up_resp.status_code)
+        try:
+            clean, _, _ = self._inspect_upstream_message(ctx, json.loads(raw.decode("utf-8")))
+        except ValueError:
+            return JSONResponse(
+                status_code=up_resp.status_code if up_resp.status_code >= 400 else 502,
+                content=_jsonrpc_error(
+                    None, ERR_UPSTREAM_ERROR, f"Upstream MCP server returned non-JSON HTTP {up_resp.status_code}."
+                ),
+            )
+        return JSONResponse(status_code=up_resp.status_code, content=clean)
 
     async def handle_streamable_passthrough(
         self,
@@ -1063,6 +1324,11 @@ class McpReverseProxy:
         tenant_slug: str,
         server_slug: str,
     ) -> Response:
+        if method == "GET":
+            return await self._open_stream(
+                request=request, tenant_slug=tenant_slug, server_slug=server_slug, endpoint_path=None, accept=None
+            )
+        # DELETE ends an upstream session. It runs no tools, so it stays available while killed.
         tenant, server, _ = self._authenticate(
             tenant_slug=tenant_slug,
             server_slug=server_slug,
@@ -1072,31 +1338,16 @@ class McpReverseProxy:
             safe_url = self._validate_upstream(str(server["upstream_url"]))
         except SsrfBlockedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-        hdrs = self._build_upstream_headers(request, str(tenant["id"]), server)
         client, owns_client = self._get_client(timeout_s=60.0)
-        if method == "GET":
-            req = client.build_request("GET", safe_url, headers=hdrs)
-            up_resp = await client.send(req, stream=True)
-
-            async def _gen() -> AsyncIterator[bytes]:
-                try:
-                    async for chunk in up_resp.aiter_bytes():
-                        yield chunk
-                finally:
-                    await up_resp.aclose()
-                    if owns_client:
-                        await client.aclose()
-
-            return StreamingResponse(
-                _gen(),
-                status_code=up_resp.status_code,
-                media_type=up_resp.headers.get("content-type", "text/event-stream"),
-            )
-
         try:
-            up_resp = await client.request(method, safe_url, headers=hdrs)
-            return Response(status_code=up_resp.status_code, content=up_resp.content)
+            up_resp = await client.request(
+                method, safe_url, headers=self._build_upstream_headers(request, str(tenant["id"]), server)
+            )
+            return Response(status_code=up_resp.status_code)
+        except (httpx.HTTPError, SsrfBlockedError) as exc:
+            return JSONResponse(
+                status_code=502, content=_jsonrpc_error(None, ERR_UPSTREAM_ERROR, f"Upstream MCP connection failed: {exc}")
+            )
         finally:
             if owns_client:
                 await client.aclose()
@@ -1108,49 +1359,12 @@ class McpReverseProxy:
         tenant_slug: str,
         server_slug: str,
     ) -> Response:
-        tenant, server, _ = self._authenticate(
+        return await self._open_stream(
+            request=request,
             tenant_slug=tenant_slug,
             server_slug=server_slug,
-            authorization=request.headers.get("authorization"),
-        )
-        try:
-            safe_url = self._validate_upstream(str(server["upstream_url"]))
-        except SsrfBlockedError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-        hdrs = self._build_upstream_headers(request, str(tenant["id"]), server)
-        hdrs["Accept"] = "text/event-stream"
-        client, owns_client = self._get_client(timeout_s=60.0)
-        req = client.build_request("GET", safe_url, headers=hdrs)
-        up_resp = await client.send(req, stream=True)
-        proxy_messages_path = f"/t/{tenant_slug}/s/{server_slug}/messages"
-
-        async def _rewrite_sse() -> AsyncIterator[bytes]:
-            next_is_endpoint = False
-            try:
-                async for raw_line in up_resp.aiter_lines():
-                    line = raw_line
-                    if line.strip() == "event: endpoint":
-                        next_is_endpoint = True
-                        yield (line + "\n").encode("utf-8")
-                        continue
-                    if next_is_endpoint and line.startswith("data:"):
-                        orig = line.removeprefix("data:").strip()
-                        parsed_orig = urlparse(orig)
-                        query_suffix = f"?{parsed_orig.query}" if parsed_orig.query else ""
-                        yield f"data: {proxy_messages_path}{query_suffix}\n".encode("utf-8")
-                        next_is_endpoint = False
-                        continue
-                    yield (line + "\n").encode("utf-8")
-            finally:
-                await up_resp.aclose()
-                if owns_client:
-                    await client.aclose()
-
-        return StreamingResponse(
-            _rewrite_sse(),
-            status_code=up_resp.status_code,
-            media_type="text/event-stream",
+            endpoint_path=f"/t/{tenant_slug}/s/{server_slug}/messages",
+            accept="text/event-stream",
         )
 
     async def handle_legacy_messages(

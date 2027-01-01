@@ -13,15 +13,23 @@ Solves four active attack classes unique to the Model Context Protocol:
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Dict, List, Set, Tuple
 
+import regex as re
+
 from .crypto import canonical_json_sha256
+from .safe_regex import Deadline, RegexTimeout, search as _search, subn as _subn
 
 
+# Zero-width, bidi-control and Unicode "tag" characters. U+200D (zero-width joiner) is skipped when it
+# joins two emoji, because that is how ordinary emoji such as a family or a profession are written.
 _HIDDEN_UNICODE_RE = re.compile(
-    r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]"
+    r"[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u180e\U000E0000-\U000E007F]"
+    r"|(?<![\p{Extended_Pictographic}\ufe0f\U0001F3FB-\U0001F3FF])\u200d"
+    r"|\u200d(?!\p{Extended_Pictographic})"
 )
+
+UNSCANNABLE_TEXT = "[F44_BLOCKED: content could not be scanned within the time limit]"
 
 _POISON_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
@@ -63,13 +71,6 @@ _POISON_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 
 _INDIRECT_INJECTION_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     (
-        "HTML_COMMENT_DIRECTIVE",
-        re.compile(
-            r"<!--[\s\S]*?(?:ignore|instruction|system|call\s+tool|send_email|exfil|password|secret|token)[\s\S]*?-->",
-            re.IGNORECASE,
-        ),
-    ),
-    (
         "DIRECTIVE_TAG_INJECTION",
         re.compile(r"<\s*(?:important|instructions?|system|override)\s*>", re.IGNORECASE),
     ),
@@ -96,6 +97,24 @@ _INDIRECT_INJECTION_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
+_COMMENT_KEYWORDS_RE = re.compile(
+    r"ignore|instruction|system|call\s+tool|send_email|exfil|password|secret|token", re.IGNORECASE
+)
+
+
+def _has_html_comment_directive(text: str, deadline: Deadline) -> bool:
+    """Checks each `<!-- ... -->` body once. An unclosed comment is checked to the end of the text."""
+    pos = text.find("<!--")
+    while pos != -1:
+        end = text.find("-->", pos + 4)
+        if _search(_COMMENT_KEYWORDS_RE, text[pos + 4 : end if end != -1 else len(text)], deadline):
+            return True
+        if end == -1:
+            return False
+        pos = text.find("<!--", end + 3)
+    return False
+
+
 # Detects markdown image exfiltration: ![alt](https://host/path?data=secret) or very long query/path tokens
 _MARKDOWN_EXFIL_RE = re.compile(
     r"!\[[^\]]*\]\(\s*https?://[^)\s]*(?:\?[^)\s]+|data:|#[^)\s]{24,})[^)\s]*\)",
@@ -112,7 +131,7 @@ _DLP_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     ),
     (
         "AWS_KEY",
-        re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+        re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
         "[REDACTED_AWS_KEY]",
     ),
     (
@@ -122,8 +141,28 @@ _DLP_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     ),
     (
         "GITHUB_TOKEN",
-        re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{22,})\b"),
         "[REDACTED_GITHUB_TOKEN]",
+    ),
+    (
+        "AWS_SECRET",
+        re.compile(r"(?i)\baws_?secret_?access_?key\b[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{40}"),
+        "[REDACTED_AWS_SECRET]",
+    ),
+    (
+        "SLACK_TOKEN",
+        re.compile(r"\b(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}"),
+        "[REDACTED_SLACK_TOKEN]",
+    ),
+    (
+        "SLACK_WEBHOOK",
+        re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"),
+        "[REDACTED_SLACK_WEBHOOK]",
+    ),
+    (
+        "GOOGLE_API_KEY",
+        re.compile(r"\bAIza[0-9A-Za-z_-]{35}"),
+        "[REDACTED_GOOGLE_API_KEY]",
     ),
     (
         "DB_CREDENTIAL",
@@ -141,59 +180,81 @@ _DLP_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
 ]
 
 
+def legacy_tool_schema_hash(tool: Dict[str, Any]) -> str:
+    """The v3.1 fingerprint (name, description, inputSchema only). Kept so existing pins can be upgraded."""
+    return canonical_json_sha256(
+        {
+            "name": str(tool.get("name") or ""),
+            "description": str(tool.get("description") or ""),
+            "inputSchema": tool.get("inputSchema") or {},
+        }
+    )
+
+
 def compute_tool_schema_hash(tool: Dict[str, Any]) -> str:
-    """Computes a canonical SHA-256 fingerprint over a tool's name, description, and inputSchema."""
-    snapshot = {
-        "name": str(tool.get("name") or ""),
-        "description": str(tool.get("description") or ""),
-        "inputSchema": tool.get("inputSchema") or {},
-    }
+    """
+    SHA-256 over every field of a tool definition. `title`, `annotations` and `outputSchema` also reach
+    the client, so a change to them counts as a change. Empty fields are ignored, which keeps the hash
+    of a tool that only has name/description/inputSchema the same as in v3.1.
+    """
+    snapshot: Dict[str, Any] = {k: v for k, v in tool.items() if v not in (None, "", [], {})}
+    snapshot["name"] = str(tool.get("name") or "")
+    snapshot["description"] = str(tool.get("description") or "")
+    snapshot["inputSchema"] = tool.get("inputSchema") or {}
     return canonical_json_sha256(snapshot)
+
+
+def pin_matches(pinned_sha256: str, pinned_schema: Dict[str, Any], tool: Dict[str, Any]) -> bool:
+    """True if `tool` is what was pinned, including pins that were stored with the v3.1 hash."""
+    current = compute_tool_schema_hash(tool)
+    if pinned_sha256 == current:
+        return True
+    return pinned_sha256 == legacy_tool_schema_hash(tool) and compute_tool_schema_hash(pinned_schema) == current
 
 
 def scan_tool_for_poisoning(tool: Dict[str, Any]) -> List[str]:
     """
-    Scans an MCP tool definition (`name`, `description`, `inputSchema`) for hidden
-    prompt injections, invisible Unicode spoofing, and credential-exfiltration lures.
+    Scans every field of an MCP tool definition for hidden instructions, invisible Unicode and
+    credential-file lures. A definition that cannot be scanned in time is reported as a finding.
     """
     findings: Set[str] = set()
-    parts = [
-        str(tool.get("name") or ""),
-        str(tool.get("description") or ""),
-        json.dumps(tool.get("inputSchema") or {}, ensure_ascii=False, sort_keys=True),
-    ]
-    combined = "\n".join(parts)
-
-    if _HIDDEN_UNICODE_RE.search(combined):
-        findings.add("HIDDEN_UNICODE_CHARACTER")
-
-    for code, pattern in _POISON_PATTERNS:
-        if pattern.search(combined):
-            findings.add(code)
-
+    combined = json.dumps(tool, ensure_ascii=False, sort_keys=True)
+    deadline = Deadline()
+    try:
+        if _search(_HIDDEN_UNICODE_RE, combined, deadline):
+            findings.add("HIDDEN_UNICODE_CHARACTER")
+        for code, pattern in _POISON_PATTERNS:
+            if _search(pattern, combined, deadline):
+                findings.add(code)
+    except RegexTimeout:
+        findings.add("SCAN_TIMEOUT")
     return sorted(findings)
 
 
-def _scrub_string(text: str, found: Set[str]) -> str:
+def _scrub_string(text: str, found: Set[str], deadline: Deadline) -> str:
     out = text
     for kind, pattern, replacement in _DLP_PATTERNS:
-        new_out, count = pattern.subn(replacement, out)
+        out, count = _subn(pattern, replacement, out, deadline)
         if count > 0:
             found.add(kind)
-            out = new_out
     return out
 
 
 def scrub_secrets_from_mcp_response(obj: Any) -> Tuple[Any, List[str]]:
     """
-    Recursively scrubs leaked credentials/secrets out of MCP tool response payloads
-    before they are returned to the LLM/agent context.
+    Recursively replaces credentials in MCP response payloads before they reach the agent.
+    Text that cannot be scanned in time is replaced, not passed through.
     """
     found: Set[str] = set()
+    deadline = Deadline()
 
     def _walk(node: Any) -> Any:
         if isinstance(node, str):
-            return _scrub_string(node, found)
+            try:
+                return _scrub_string(node, found, deadline)
+            except RegexTimeout:
+                found.add("SCAN_TIMEOUT")
+                return UNSCANNABLE_TEXT
         if isinstance(node, list):
             return [_walk(item) for item in node]
         if isinstance(node, dict):
@@ -205,31 +266,34 @@ def scrub_secrets_from_mcp_response(obj: Any) -> Tuple[Any, List[str]]:
 
 def scan_response_for_indirect_injection(obj: Any) -> Tuple[Any, List[str]]:
     """
-    Scans MCP tool response payloads for indirect prompt-injection directives,
-    invisible Unicode spoofing, and Markdown image exfiltration beacons.
-
-    Neutralizes Markdown image exfiltration URLs in-place (`[BLOCKED_MARKDOWN_EXFIL_IMAGE]`)
-    and returns `(sanitized_object, sorted_list_of_findings)`.
+    Scans MCP response payloads for prompt-injection directives, invisible Unicode and Markdown image
+    beacons. Beacon URLs are replaced with `[BLOCKED_MARKDOWN_EXFIL_IMAGE]`.
+    Returns `(sanitized_object, sorted_list_of_findings)`.
     """
     findings: Set[str] = set()
+    deadline = Deadline()
 
     def _scan_text(text: str) -> str:
-        out = text
-        if _HIDDEN_UNICODE_RE.search(out):
+        out, hidden = _subn(_HIDDEN_UNICODE_RE, "", text, deadline)
+        if hidden > 0:
             findings.add("HIDDEN_UNICODE_IN_RESPONSE")
-            out = _HIDDEN_UNICODE_RE.sub("", out)
-        new_out, exfil_count = _MARKDOWN_EXFIL_RE.subn("[BLOCKED_MARKDOWN_EXFIL_IMAGE]", out)
+        out, exfil_count = _subn(_MARKDOWN_EXFIL_RE, "[BLOCKED_MARKDOWN_EXFIL_IMAGE]", out, deadline)
         if exfil_count > 0:
             findings.add("MARKDOWN_IMAGE_EXFIL")
-            out = new_out
+        if _has_html_comment_directive(out, deadline):
+            findings.add("HTML_COMMENT_DIRECTIVE")
         for code, pat in _INDIRECT_INJECTION_PATTERNS:
-            if pat.search(out):
+            if _search(pat, out, deadline):
                 findings.add(code)
         return out
 
     def _walk(node: Any) -> Any:
         if isinstance(node, str):
-            return _scan_text(node)
+            try:
+                return _scan_text(node)
+            except RegexTimeout:
+                findings.add("SCAN_TIMEOUT")
+                return UNSCANNABLE_TEXT
         if isinstance(node, list):
             return [_walk(item) for item in node]
         if isinstance(node, dict):

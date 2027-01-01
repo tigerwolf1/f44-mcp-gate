@@ -5,7 +5,8 @@ Zero exaggerated VPC cluster promises or inflated one-time source buyout fees.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+import os
+from typing import Any, Dict, List, Optional
 
 
 PLANS: List[Dict[str, Any]] = [
@@ -73,3 +74,19 @@ PLANS: List[Dict[str, Any]] = [
 
 def get_plans() -> List[Dict[str, Any]]:
     return [dict(p) for p in PLANS]
+
+
+def max_servers_for_plan(plan_tier: str) -> Optional[int]:
+    """
+    MCP servers a workspace may register, or None for no limit. Limits only apply on an instance that
+    sells plans (STRIPE_SECRET_KEY set), so self-hosting is never limited.
+    Pro is 10, as advertised. The free limit is off until F44_FREE_MAX_SERVERS is set.
+    """
+    if not os.environ.get("STRIPE_SECRET_KEY", "").strip():
+        return None
+    if plan_tier == "cloud_pro":
+        return 10
+    if plan_tier == "cloud_free":
+        raw = os.environ.get("F44_FREE_MAX_SERVERS", "").strip()
+        return int(raw) if raw else None
+    return None

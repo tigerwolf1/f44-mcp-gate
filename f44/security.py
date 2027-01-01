@@ -5,7 +5,9 @@ and authoritative edge-IP rate-limiting guards.
 
 from __future__ import annotations
 
+import base64
 from collections import deque
+import hashlib
 import ipaddress
 import os
 import re
@@ -55,9 +57,11 @@ SECURITY_HEADERS: Dict[str, str] = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+    # Browsers ignore this header over plain http, so it does not affect local self-hosting.
+    "Strict-Transport-Security": "max-age=31536000",
     "Content-Security-Policy": (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
@@ -68,12 +72,49 @@ SECURITY_HEADERS: Dict[str, str] = {
 }
 
 
+_INLINE_SCRIPT_RE = re.compile(r"<script>(.*?)</script>", re.DOTALL)
+
+
+def page_csp(html: str) -> str:
+    """
+    CSP for one HTML page: its own inline <script> blocks are allowed by SHA-256 hash and nothing else
+    is, so injected <script> tags and onclick= attributes do not run.
+    """
+    hashes = [
+        "'sha256-" + base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode("ascii") + "'"
+        for body in _INLINE_SCRIPT_RE.findall(html)
+    ]
+    return SECURITY_HEADERS["Content-Security-Policy"].replace(
+        "script-src 'self'", " ".join(["script-src 'self'", *hashes])
+    )
+
+
+def public_base_url(request: Any) -> str:
+    """
+    Origin used in links sent to people (Slack, webhooks, Stripe return URLs, client configs).
+    Set F44_PUBLIC_BASE_URL in production: otherwise it comes from the Host header, which whoever
+    holds a proxy token can choose.
+    """
+    fixed = os.environ.get("F44_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if fixed:
+        return fixed
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",", 1)[0].strip().lower()
+    host = (request.headers.get("host") or request.url.netloc).strip()
+    return f"{proto if proto in ('http', 'https') else 'https'}://{host}"
+
+
 class SsrfBlockedError(ValueError):
     """Raised when an upstream URL violates SSRF egress policy."""
 
 
 def allow_private_upstreams() -> bool:
     return os.environ.get("F44_ALLOW_PRIVATE_UPSTREAMS", "0").strip() == "1"
+
+
+# IPv6 ranges that wrap an IPv4 address (NAT64, 6to4, Teredo) and so could reach a private one.
+_EMBEDDED_IPV4_NETS = tuple(
+    ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")
+)
 
 
 def _is_public_ip(ip_str: str) -> bool:
@@ -83,6 +124,8 @@ def _is_public_ip(ip_str: str) -> bool:
         return False
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
+    if ip_obj.is_multicast or any(ip_obj in net for net in _EMBEDDED_IPV4_NETS if net.version == ip_obj.version):
+        return False
     return bool(ip_obj.is_global)
 
 
@@ -263,25 +306,49 @@ def redact_sensitive_data(obj: Any, max_string_len: int = 400) -> Any:
                 out[str(k)] = redact_sensitive_data(v, max_string_len=max_string_len)
         return out
     if isinstance(obj, list):
-        return [redact_sensitive_data(item, max_string_len=max_string_len) for item in obj[:50]]
+        items = [redact_sensitive_data(item, max_string_len=max_string_len) for item in obj[:50]]
+        return items + [f"... [+{len(obj) - 50} more items]"] if len(obj) > 50 else items
     if isinstance(obj, str) and len(obj) > max_string_len:
         return obj[:max_string_len] + f"... [+{len(obj) - max_string_len} chars]"
     return obj
 
 
+# https://www.cloudflare.com/ips-v4 and /ips-v6, read 2026-12-31.
+_CLOUDFLARE_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+        "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+        "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+        "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+        "2a06:98c0::/29", "2c0f:f248::/32",
+    )
+)
+
+
+def _is_cloudflare(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(ip_obj in net for net in _CLOUDFLARE_NETS if net.version == ip_obj.version)
+
+
 def extract_authoritative_client_ip(headers: Dict[str, str], peer_host: Optional[str]) -> str:
     """
-    Extracts client IP from unspoofable edge headers only (`CF-Connecting-IP` or `Fly-Client-IP`),
-    falling back to direct TCP peer host. Never trusts leftmost client-controlled `X-Forwarded-For`.
+    Client IP for rate limiting. Headers are only believed when the hop that sets them is known:
+    - `Fly-Client-IP` only when running on Fly (the platform sets FLY_APP_NAME), where Fly's edge sets it.
+    - `CF-Connecting-IP` only when the connection came from a Cloudflare address. The app is also
+      reachable on its *.fly.dev name, where anyone could send that header themselves.
+    `X-Forwarded-For` is never used.
     """
-    lower = {k.lower(): v for k, v in headers.items()}
-    cf_ip = (lower.get("cf-connecting-ip") or "").strip()
-    if cf_ip:
-        return cf_ip
-    fly_ip = (lower.get("fly-client-ip") or "").strip()
-    if fly_ip:
-        return fly_ip
-    return peer_host or "unknown"
+    lower = {k.lower(): v.strip() for k, v in headers.items()}
+    hop = peer_host or "unknown"
+    if os.environ.get("FLY_APP_NAME") and lower.get("fly-client-ip"):
+        hop = lower["fly-client-ip"]
+    if lower.get("cf-connecting-ip") and _is_cloudflare(hop):
+        return lower["cf-connecting-ip"]
+    return hop
 
 
 class SlidingWindowRateLimiter:

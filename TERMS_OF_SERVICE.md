@@ -1,38 +1,40 @@
-# Terms of Service — `agenticaiproxy.com`
+# Terms of Service: agenticaiproxy.com
 
-**Document Version:** 1.0  
-**Operator:** `agenticaiproxy.com` ("we", "us", "Operator")  
-**Contact:** `legal@agenticaiproxy.com`
+Version 2.0, January 2027
+Operator: agenticaiproxy.com, Queensland, Australia ("we", "us")
+Contact: legal@agenticaiproxy.com
 
-> **Legal Notice:** Standard SaaS and evaluation terms template — have qualified legal counsel in your governing jurisdiction review prior to public launch.
+## 1. What this covers
+These terms cover the hosted F-44 service at agenticaiproxy.com. If you run F-44 yourself, the Apache License 2.0 in the LICENSE file applies instead, and nothing here takes away rights that licence gives you.
 
----
+## 2. What the service does
+F-44 sits between your AI agents and the MCP servers you connect. It checks tool definitions and responses, applies the rules you set, can pause a call until a person decides, and keeps an audit log.
 
-## 1. Acceptance of Terms
-By accessing `agenticaiproxy.com`, running the live simulator, requesting a pilot, subscribing via Stripe, or using the F-44 Software, you agree to these Terms of Service, our [Commercial License Agreement](/legal/license), the root `LICENSE` file, and our [Privacy Policy](/legal/privacy).
+It lowers risk. It does not remove it. It uses fixed patterns and your own rules, so it can miss a harmful tool, response or action, and it can block a harmless one. Keep your own access controls and backups.
 
-## 2. Subscription Tiers & Billing
-- **`$0` Free Evaluation Tier:** Strictly limited to **1 lifetime Ed25519 agent identity** with local logs only and **zero signed compliance certificates**. Revoke-and-swap cycling, key rotation cycling, or splitting fleets across duplicate free instances to avoid paid licensing is prohibited.
-- **`$199/mo` Pro Control Plane:** Up to 25 active Ed25519 agents, Human-in-the-Loop approvals, and Notary-verified compliance certificates.
-- **`$1,500/mo` Enterprise VPC Cluster:** Up to 500 active Ed25519 agents per cluster and enterprise compliance bundles.
-- **One-Time Commercial Licenses:** Fixed-price `INTERNAL_SOURCE_4900` (`$4,900` Founding Cohort / `$7,500` standard) and `WHITELABEL_OEM_9500` (`$9,500` Founding Cohort / `$15,000` standard) are governed by the [Commercial License Agreement](/legal/license). Licensor retains 100% IP ownership.
+## 3. Your account
+- Give accurate details and keep your password and proxy tokens secret.
+- You are responsible for what your agents, tokens and team members do through your workspace, including calls a person approves.
+- Only connect MCP servers and accounts you are allowed to use.
 
-## 3. Anti-Chargeback, Cancellation & Revocation
-- Subscriptions renew monthly via Stripe until canceled.
-- Upon cancellation, failed/unpaid status, refund, or payment dispute/chargeback, all active license tokens are immediately marked `REVOKED` or `PAST_DUE`, `/v1/audit/export` locks (`HTTP 402`), and public Notary certificate checks (`/v1/certificates/{cert_id}/verify`) immediately report `CERTIFICATE_REVOKED_LICENSE_INACTIVE`.
-- Fraudulent chargebacks result in immediate account termination and permanent blacklist.
+## 4. Plans and payment
+- Current plans and prices are on the pricing section of the homepage. Prices are in US dollars per workspace per month.
+- Paid plans renew monthly through Stripe until you cancel. You can cancel in the Billing tab.
+- If a payment fails and is not fixed, the workspace returns to the free plan.
 
-## 4. Acceptable Use & Anti-Abuse
-You may NOT:
-- Use the simulator, pilot form, buyout/license inquiry form, or API endpoints for DoS/flooding, SSRF probing against internal/cloud-metadata IPs, spam, or disposable-email abuse.
-- Attempt to bypass rate limits, authentication (`X-Admin-Key`), honeypots, body-size limits, or license restrictions.
-- Use the platform for unlawful surveillance, malware delivery, fraud, or unauthorized access to third-party systems.
+## 5. Acceptable use
+Do not use the hosted service to break the law, attack or overload systems, reach systems you have no right to access, send spam or malware, or get around plan or rate limits. We may suspend a workspace that puts the service or other customers at risk.
 
-## 5. Intellectual Property
-All code, UI designs, cryptographic protocols, documentation, and trademarks belong exclusively to `agenticaiproxy.com`. **All Rights Reserved.**
+Security research is welcome if you test only your own workspace and report what you find using /.well-known/security.txt.
 
-## 6. Disclaimers & Liability Cap
-The hosted service and Software are provided **"AS IS"** without warranty of uninterrupted availability or absolute security. Total aggregate liability is capped at the fees actually paid by you to us in the preceding **12 months** (or `USD $0` for free evaluation users). You remain solely responsible for actions executed by your AI agents.
+## 6. Availability and changes
+We do not promise uninterrupted service. We may change or stop features, and will give reasonable notice before removing something you pay for.
 
-## 7. Governing Law
-These Terms are governed by the laws of `[INSERT GOVERNING JURISDICTION]`.
+## 7. Liability
+Some laws, including the Australian Consumer Law, give you rights that cannot be excluded, and nothing here limits them. Otherwise the hosted service is provided as is, and our total liability is limited to what you paid us in the 12 months before the claim.
+
+## 8. Ending
+You can stop using the service at any time. To have your workspace deleted, email the contact above from the owner's address.
+
+## 9. Law
+Queensland, Australia law applies.

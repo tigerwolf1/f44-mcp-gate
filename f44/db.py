@@ -380,6 +380,10 @@ class Database:
 
         self.migrate()
 
+    def ping(self) -> None:
+        with self._conn() as conn:
+            self._fetchone(conn, "SELECT 1 AS x")
+
     def close(self) -> None:
         if self.backend_name == "postgresql" and self._pg_pool is not None:
             self._pg_pool.close()
@@ -629,6 +633,13 @@ class Database:
                         conn.execute("ROLLBACK;")
                     raise
 
+    def remove_tenant_member(self, tenant_id: str, user_id: str) -> None:
+        """Removes the membership and ends that user's sessions in this workspace."""
+        with self._write_guard():
+            with self._conn() as conn:
+                self._exec(conn, "DELETE FROM sessions WHERE tenant_id = ? AND user_id = ?", (tenant_id, user_id))
+                self._exec(conn, "DELETE FROM memberships WHERE tenant_id = ? AND user_id = ?", (tenant_id, user_id))
+
     def list_tenant_members(self, tenant_id: str) -> List[Dict[str, Any]]:
         with self._conn() as conn:
             return self._fetchall(
@@ -690,9 +701,46 @@ class Database:
                     (time.time(), token_hash),
                 )
 
+    def purge_tenant(self, tenant_id: str) -> None:
+        """Deletes one workspace, every row that belongs to it, and users left with no workspace."""
+        tables = (
+            "budget_ledger", "budget_rules", "session_taints", "consumed_idempotency_keys", "audit_log",
+            "approval_requests", "pinned_tool_schemas", "notification_channels", "policy_rules",
+            "proxy_tokens", "upstream_servers", "sessions", "tenant_billing",
+        )
+        with self._write_guard():
+            with self._conn() as conn:
+                if self.backend_name == "sqlite":
+                    conn.execute("BEGIN IMMEDIATE;")
+                try:
+                    for table in tables:
+                        self._exec(conn, f"DELETE FROM {table} WHERE tenant_id = ?", (tenant_id,))
+                    members = self._fetchall(conn, "SELECT user_id FROM memberships WHERE tenant_id = ?", (tenant_id,))
+                    self._exec(conn, "DELETE FROM memberships WHERE tenant_id = ?", (tenant_id,))
+                    for m in members:
+                        uid = str(m["user_id"])
+                        if self._fetchone(conn, "SELECT 1 AS x FROM memberships WHERE user_id = ?", (uid,)) is None:
+                            self._exec(conn, "DELETE FROM sessions WHERE user_id = ?", (uid,))
+                            self._exec(conn, "DELETE FROM users WHERE id = ?", (uid,))
+                    self._exec(conn, "DELETE FROM tenants WHERE id = ?", (tenant_id,))
+                    if self.backend_name == "sqlite":
+                        conn.execute("COMMIT;")
+                except Exception:
+                    if self.backend_name == "sqlite":
+                        conn.execute("ROLLBACK;")
+                    raise
+
     # ========================================================================
     # Kill Switch
     # ========================================================================
+
+    def list_killed_servers(self, tenant_id: str) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            return self._fetchall(
+                conn,
+                "SELECT id, slug, name FROM upstream_servers WHERE tenant_id = ? AND kill_switch_active = 1 ORDER BY slug",
+                (tenant_id,),
+            )
 
     def set_kill_switch(
         self,
@@ -1691,7 +1739,9 @@ class Database:
                     row["arguments_redacted"] = json.loads(row.get("arguments_redacted_json") or "{}")
                 return row
 
-    def expire_pending_approval(self, tenant_id: str, approval_id: str) -> Optional[Dict[str, Any]]:
+    def expire_pending_approval(
+        self, tenant_id: str, approval_id: str, decided_by: str = "system:timeout"
+    ) -> Optional[Dict[str, Any]]:
         now = time.time()
         with self._write_guard():
             with self._conn() as conn:
@@ -1699,10 +1749,10 @@ class Database:
                     conn,
                     """
                     UPDATE approval_requests
-                    SET status = 'EXPIRED', decided_by = 'system:timeout', decided_at = ?
+                    SET status = 'EXPIRED', decided_by = ?, decided_at = ?
                     WHERE id = ? AND tenant_id = ? AND status = 'PENDING'
                     """,
-                    (now, approval_id, tenant_id),
+                    (decided_by, now, approval_id, tenant_id),
                 )
                 if cur.rowcount == 0:
                     return None
@@ -1935,6 +1985,13 @@ class Database:
                 conn,
                 "SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY seq DESC LIMIT ?",
                 (tenant_id, safe_limit),
+            )
+
+    def list_all_audit_logs(self, tenant_id: str) -> List[Dict[str, Any]]:
+        """The whole chain, oldest first (exports must not be cut off)."""
+        with self._conn() as conn:
+            return self._fetchall(
+                conn, "SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY seq ASC", (tenant_id,)
             )
 
     def verify_tenant_audit_chain(self, vault: SecretVault, tenant_id: str) -> Dict[str, Any]:
@@ -2177,6 +2234,13 @@ class Database:
                         conn.execute("ROLLBACK;")
                     raise
         return self.get_tenant_billing(tenant_id)
+
+    def stripe_webhook_event_seen(self, event_id: str) -> bool:
+        with self._conn() as conn:
+            return (
+                self._fetchone(conn, "SELECT 1 AS x FROM stripe_webhook_events WHERE event_id = ?", (event_id,))
+                is not None
+            )
 
     def record_stripe_webhook_event(
         self,
