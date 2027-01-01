@@ -22,6 +22,7 @@ The content of tool responses. It is checked in memory and passed on.
 ## Other information we handle
 - Your IP address is held in memory to limit repeated requests.
 - One sign-in cookie keeps you logged in for up to 7 days. There are no advertising or analytics cookies in the application.
+- Cloudflare Web Analytics counts visits to our public pages. It does not run on the dashboard.
 - The homepage demo runs on made-up data in a temporary workspace that is deleted within minutes.
 
 ## Who else handles data

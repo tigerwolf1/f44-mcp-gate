@@ -15,7 +15,7 @@ services:
         value: /app/data/f44_v3.sqlite3
       - key: F44_ALLOW_SIGNUP
         value: "1"
-      - key: ENABLE_OPENAPI_DOCS
+      - key: F44_OPENAPI_DOCS
         value: "0"
       - key: F44_MASTER_KEY
         sync: false

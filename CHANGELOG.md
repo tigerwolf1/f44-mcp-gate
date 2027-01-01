@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.1
+
+- API docs are off unless `F44_OPENAPI_DOCS=1`. This replaces `ENABLE_OPENAPI_DOCS`, which is now ignored.
+- `F44_CLOUDFLARE_ANALYTICS=1` lets Cloudflare Web Analytics run on public pages. It stays blocked on the dashboard.
+
 ## 3.2.0
 
 ### Fixed: kill switch

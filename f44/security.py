@@ -75,18 +75,23 @@ SECURITY_HEADERS: Dict[str, str] = {
 _INLINE_SCRIPT_RE = re.compile(r"<script>(.*?)</script>", re.DOTALL)
 
 
-def page_csp(html: str) -> str:
+def page_csp(html: str, *, analytics: bool = False) -> str:
     """
     CSP for one HTML page: its own inline <script> blocks are allowed by SHA-256 hash and nothing else
     is, so injected <script> tags and onclick= attributes do not run.
+
+    `analytics` also allows the Cloudflare Web Analytics script. It is used on public pages only, when
+    F44_CLOUDFLARE_ANALYTICS=1, and never on the dashboard.
     """
     hashes = [
         "'sha256-" + base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode("ascii") + "'"
         for body in _INLINE_SCRIPT_RE.findall(html)
     ]
-    return SECURITY_HEADERS["Content-Security-Policy"].replace(
-        "script-src 'self'", " ".join(["script-src 'self'", *hashes])
-    )
+    csp = SECURITY_HEADERS["Content-Security-Policy"]
+    if analytics and os.environ.get("F44_CLOUDFLARE_ANALYTICS", "0").strip() == "1":
+        hashes.append("https://static.cloudflareinsights.com")
+        csp = csp.replace("connect-src 'self'", "connect-src 'self' https://cloudflareinsights.com")
+    return csp.replace("script-src 'self'", " ".join(["script-src 'self'", *hashes]))
 
 
 def public_base_url(request: Any) -> str:

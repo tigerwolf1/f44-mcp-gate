@@ -420,6 +420,19 @@ class PagesAndHeaders(Base):
                 self.assertIn(base64.b64encode(hashlib.sha256(body.encode()).digest()).decode(), script_src)
             self.assertIsNone(re.search(r"\son[a-z]+=[\"']", r.text))
 
+    async def test_analytics_is_allowed_on_public_pages_only_when_enabled(self) -> None:
+        host = "https://static.cloudflareinsights.com"
+        for on, pages in (("0", ()), ("1", ("/", "/legal/terms"))):
+            with mock.patch.dict(os.environ, {"F44_CLOUDFLARE_ANALYTICS": on}):
+                for path in ("/", "/legal/terms", "/app"):
+                    with self.subTest(on=on, path=path):
+                        csp = (await self.c.get(path)).headers["content-security-policy"]
+                        self.assertEqual(host in csp, path in pages)
+
+    async def test_api_docs_are_off_by_default(self) -> None:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            self.assertEqual((await self.c.get(path)).status_code, 404)
+
     async def test_public_endpoints_do_not_describe_the_deployment(self) -> None:
         r = await self.c.get("/api/v1/health")
         self.assertEqual(set(r.json()), {"status", "version"})

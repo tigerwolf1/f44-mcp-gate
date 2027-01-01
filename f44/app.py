@@ -224,8 +224,8 @@ NOT_FOUND_HTML = (
 )
 
 
-def _html_page(html: str) -> HTMLResponse:
-    return HTMLResponse(html, headers={"Content-Security-Policy": page_csp(html)})
+def _html_page(html: str, *, analytics: bool = False) -> HTMLResponse:
+    return HTMLResponse(html, headers={"Content-Security-Policy": page_csp(html, analytics=analytics)})
 
 
 class _BodyTooLarge(Exception):
@@ -406,7 +406,7 @@ def create_app(
             await demo.aclose()
             db.close()
 
-    docs_enabled = os.environ.get("ENABLE_OPENAPI_DOCS", "1").strip() != "0"
+    docs_enabled = os.environ.get("F44_OPENAPI_DOCS", "0").strip() == "1"
     app = FastAPI(
         title="F-44 Transparent MCP Reverse Proxy & HITL Gate",
         version=__version__,
@@ -461,7 +461,7 @@ def create_app(
     async def landing_page() -> HTMLResponse:
         idx = root_dir / "index.html"
         if idx.is_file():
-            return _html_page(idx.read_text(encoding="utf-8"))
+            return _html_page(idx.read_text(encoding="utf-8"), analytics=True)
         return _html_page(DASHBOARD_HTML)
 
     @app.get("/app", response_class=HTMLResponse, include_in_schema=False)
@@ -572,7 +572,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"{filename} not found.")
         body = _html.escape(p.read_text(encoding="utf-8"))
         esc_title = _html.escape(title)
-        return HTMLResponse(
+        return _html_page(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{esc_title} — F-44 | Agentic AI Proxy</title>"
@@ -613,7 +613,8 @@ def create_app(
             "<a class='back' href='/'>&larr; Back to agenticaiproxy.com</a>"
             "</nav></div>"
             f"<main class='wrap'><article class='doc'><div class='eyebrow'>Legal &amp; Governance</div><h1>{esc_title}</h1><pre>{body}</pre></article></main>"
-            "</body></html>"
+            "</body></html>",
+            analytics=True,
         )
 
     @app.get("/legal/license", response_class=HTMLResponse, include_in_schema=False)
