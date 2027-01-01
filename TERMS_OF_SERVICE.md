@@ -1,7 +1,7 @@
 # Terms of Service: agenticaiproxy.com
 
-Version 2.0, January 2027
-Operator: agenticaiproxy.com, Queensland, Australia ("we", "us")
+Version 2.1, January 2027
+Operator: Verify Agentic AI Pty Ltd (ACN 697 488 556), Queensland, Australia ("we", "us")
 Contact: legal@agenticaiproxy.com
 
 ## 1. What this covers

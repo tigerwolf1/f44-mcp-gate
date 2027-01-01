@@ -1,7 +1,7 @@
 # Privacy Policy: agenticaiproxy.com
 
-Version 2.0, January 2027
-Operator: agenticaiproxy.com, Queensland, Australia
+Version 2.1, January 2027
+Operator: Verify Agentic AI Pty Ltd (ACN 697 488 556), Queensland, Australia ("we", "us")
 Contact: privacy@agenticaiproxy.com
 
 This covers the hosted service. If you run F-44 yourself, your data stays on your own systems and we do not receive it.

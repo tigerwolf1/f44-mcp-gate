@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.2.2
+
+- The Terms, Privacy Policy and homepage footer name the operator, Verify Agentic AI Pty Ltd (ACN 697 488 556).
+
 ## 3.2.1
 
 - API docs are off unless `F44_OPENAPI_DOCS=1`. This replaces `ENABLE_OPENAPI_DOCS`, which is now ignored.
